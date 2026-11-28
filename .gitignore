@@ -1,0 +1,11 @@
+# Local timestamped backups (ALE ignores hidden folders)
+.backups/
+
+# Installed by mod-ale itself, not ours
+extensions/
+
+# Editor / OS clutter
+*.bak*
+*.swp
+*~
+.DS_Store

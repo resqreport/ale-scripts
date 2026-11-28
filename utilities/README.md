@@ -1,0 +1,37 @@
+# utilities — shared helpers for our ALE scripts
+
+Load from any script with `require` by **bare filename**:
+
+```lua
+local ChatUtils = require("chat_utils")
+```
+
+## `chat_utils.lua`
+
+Private chat messages to one player. Pure Lua, built on ALE's `CreatePacket` / `Player:SendPacket`. Configuration
+and setup of the herald characters: see `../welcome/README.md`, [Installation steps 3–4](../welcome/README.md#3-create-the-herald-characters).
+
+| Function | Result in the client | Returns |
+|---|---|---|
+| `ChatUtils.HeraldWhisper(player, text)` | `[Pawfurry] whispers: text`, a real player whisper from the herald of the player's faction | `false` if no herald is configured or found for that faction |
+| `ChatUtils.WhisperAsCharacter(player, guid, text)` | A real player whisper from **any** character, online or offline. `guid` is a full player GUID: `GetPlayerGUID(lowGuid)` | `false` on invalid input |
+| `ChatUtils.WhisperFrom(player, name, text)` | `[name] whispers: text` from a made-up name (creature-style whisper, nothing clickable) | `false` on invalid input |
+| `ChatUtils.GetHerald(player)` | — | `{ guid = ObjectGuid, name = "Pawfurry" }` or `nil` |
+
+All of them send to that **one player only**, and do nothing (returning `false`) if the player is `nil`, not in the
+world, or the text is empty.
+
+Recommended pattern, with fallbacks:
+
+```lua
+if not ChatUtils.HeraldWhisper(player, text)
+    and not ChatUtils.WhisperFrom(player, "The Chaos Herald", text) then
+    player:SendBroadcastMessage(text)
+end
+```
+
+Notes:
+
+- The herald GUIDs are looked up once, when the file loads. After renaming or recreating a herald, `.reload ale`.
+- Replies to a herald (`/r`) currently get "No player named … is currently playing".
+- Text is sent as-is. Never pass raw player input into the text without validating it first.

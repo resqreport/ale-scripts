@@ -1,0 +1,69 @@
+# ALE scripts
+
+Custom server-side Lua systems for an **AzerothCore WotLK 3.3.5a** free-for-all PvP / roleplay realm, written for
+**[ALE](https://github.com/azerothcore/mod-ale)** (AzerothCore Lua Engine).
+
+Everything here is pure Lua plus SQL: no C++ changes and no core rebuild. All you need is a worldserver with mod-ale
+compiled in.
+
+## Systems
+
+| System | What it does | Status | Docs |
+|---|---|---|---|
+| **Chaos Welcome** | A real (offline) character whispers each player a dark, battle-focused greeting shortly after login. Faction-specific messages, placeholders, no repeats, relog cooldown. | v1.0.0, ready to deploy | [`welcome/README.md`](welcome/README.md) |
+| **chat_utils** (shared) | Whispers to one player from a real character or a made-up name. Used by Chaos Welcome. | v1.0.0 | [`utilities/README.md`](utilities/README.md) |
+
+## Layout
+
+```text
+lua_scripts/            ← this repository = your worldserver's ALE.ScriptPath folder
+├── README.md
+├── LICENSE
+├── CHANGELOG.md
+├── utilities/          ← shared helpers, used by several systems
+│   ├── chat_utils.lua
+│   └── README.md
+└── welcome/            ← one folder per system: Lua, README, SQL
+    ├── welcome_system.lua
+    ├── README.md
+    └── sql/
+        ├── welcome_install.sql     ← fresh install
+        └── updates/                ← upgrades, run in name order
+```
+
+## Installing
+
+Pick **one** of these:
+
+- **The whole repository:** clone it as your `lua_scripts` folder, next to the worldserver binary or wherever
+  `ALE.ScriptPath` in `worldserver.conf` points:
+  ```bash
+  cd /path/to/azerothcore/env/dist/bin
+  git clone <this repository> lua_scripts
+  ```
+  If you already have a `lua_scripts` folder, clone somewhere else and copy the system folders you want into it.
+- **One system:** copy its folder plus `utilities/` into your `lua_scripts`.
+
+Then follow the system's own README (database tables, settings), and type `.reload ale` or restart the worldserver.
+
+`extensions/` (ObjectVariables, StackTracePlus, …) isn't part of this repository: mod-ale installs it itself.
+
+## Rules for scripts in this repository
+
+These keep the systems working together in one `lua_scripts` tree:
+
+- **Unique filenames across the whole tree.** ALE refuses a second file with the same name, even in another folder.
+- **`require("bare_name")`**, never `require("folder.bare_name")`: the second form runs the file twice.
+- **ALE loads every `.lua` file automatically**, in any subfolder. Other extensions (`.md`, `.sql`) and anything inside a
+  folder starting with `.` are ignored.
+- **Custom data goes in the `acore_scripts` database**, in tables prefixed with the system's folder name (`welcome_*`).
+- Each system ships an **install SQL** for fresh installs, plus **dated update files** for existing ones.
+
+## Requirements
+
+- AzerothCore (WotLK 3.3.5a) with mod-ale. Developed with LuaJIT.
+- MySQL 8.x.
+
+## Licence
+
+[MIT](LICENSE)
