@@ -14,9 +14,14 @@
 --   * Farm protection: a kill does not count if it is
 --       - the same killer -> victim again within
 --         REPEAT_KILL_SECONDS,
---       - on a victim more than MAX_LEVEL_GAP levels below
---         the killer, or
+--       - on a victim too far below the killer's level
+--         (pvp_level_gap: counts_kill = 0, by default a gap
+--         of 5+ levels), or
 --       - between two players on the same IP address.
+--   * Level gap (killer - victim) also decides whether the
+--     kill adds to the killer's streak (pvp_level_gap:
+--     counts_streak) and how much XP/honor it is worth
+--     (xp_percent, used by pvp_xp.lua).
 --   * Pet, demon, totem and guardian kills are credited to
 --     their owner.
 --   * Any death ends the victim's streak (players, creatures,
@@ -43,8 +48,8 @@ local CONFIG = {
 
     -- Farm protection.
     REPEAT_KILL_SECONDS = 600, -- same victim again within 10 minutes
-    MAX_LEVEL_GAP = 10,        -- victim more than 10 levels below the killer
     SKIP_SAME_IP = true,       -- killer and victim on the same IP address
+    -- Level-gap rules are in the database: GAP_TABLE below.
 
     -- Kill log rows older than this are deleted when the
     -- script loads (server start or .reload ale). 0 = keep all.
@@ -77,6 +82,7 @@ local CONFIG = {
     STATS_TABLE = "acore_scripts.pvp_player_stats",
     LOG_TABLE = "acore_scripts.pvp_kill_log",
     MESSAGE_TABLE = "acore_scripts.pvp_messages",
+    GAP_TABLE = "acore_scripts.pvp_level_gap",
 }
 
 -- ALE event IDs (modules/mod-ale/src/LuaEngine/Hooks.h)
@@ -232,18 +238,89 @@ local function LogKill(killer, victim, byPet, counted, skipReason)
 end
 
 -- ---------------------------------------------------------
+-- Level-gap rules (gap = killer level - victim level),
+-- cached at load from GAP_TABLE:
+--   gapRules[gap] = { xpPercent, countsKill, countsStreak }
+-- Gaps beyond the lowest/highest row use that row, so the
+-- table only needs e.g. -5 .. 5.
+-- ---------------------------------------------------------
+
+-- Built-in copy of the default table, used only if the
+-- database table is missing or empty.
+local DEFAULT_GAP_RULES = {
+    [-5] = { 150, true, true }, [-4] = { 140, true, true }, [-3] = { 130, true, true },
+    [-2] = { 120, true, true }, [-1] = { 110, true, true }, [0] = { 100, true, true },
+    [1] = { 75, true, true }, [2] = { 50, true, true }, [3] = { 25, true, false },
+    [4] = { 10, true, false }, [5] = { 0, false, false },
+}
+
+local gapRules = {}
+local gapMin, gapMax = 0, 0
+
+local function SetGapRules(rows)
+    gapRules = {}
+    gapMin, gapMax = nil, nil
+    for gap, r in pairs(rows) do
+        gapRules[gap] = { xpPercent = r[1], countsKill = r[2], countsStreak = r[3] }
+        gapMin = (gapMin == nil or gap < gapMin) and gap or gapMin
+        gapMax = (gapMax == nil or gap > gapMax) and gap or gapMax
+    end
+end
+
+local function LoadGapRules()
+
+    local result = WorldDBQuery(string.format(
+        "SELECT level_gap, xp_percent, counts_kill, counts_streak FROM %s",
+        CONFIG.GAP_TABLE))
+
+    if not result then
+        PrintError("[PvpTracker] " .. CONFIG.GAP_TABLE .. " is empty or missing; using the built-in defaults.")
+        SetGapRules(DEFAULT_GAP_RULES)
+        return
+    end
+
+    local rows = {}
+    repeat
+        rows[result:GetInt32(0)] = {
+            result:GetUInt32(1),
+            result:GetUInt32(2) == 1,
+            result:GetUInt32(3) == 1,
+        }
+    until not result:NextRow()
+
+    SetGapRules(rows)
+end
+
+local function GetGapRule(gap)
+
+    if gap < gapMin then
+        gap = gapMin
+    elseif gap > gapMax then
+        gap = gapMax
+    end
+
+    -- A hole in the table (e.g. row 2 deleted): use the next
+    -- smaller gap that exists, i.e. the more generous rule.
+    while gapRules[gap] == nil and gap > gapMin do
+        gap = gap - 1
+    end
+
+    return gapRules[gap]
+end
+
+-- ---------------------------------------------------------
 -- Rules: why a kill does NOT count, or nil if it counts.
 -- Cheapest checks first; the database check comes last.
 -- ---------------------------------------------------------
 
-local function GetSkipReason(killer, victim)
+local function GetSkipReason(killer, victim, gapRule)
 
     local map = victim:GetMap()
     if map and (map:IsDungeon() or map:IsBattleground() or map:IsArena()) then
         return "instance"
     end
 
-    if victim:GetLevel() + CONFIG.MAX_LEVEL_GAP < killer:GetLevel() then
+    if not gapRule.countsKill then
         return "low_level"
     end
 
@@ -376,7 +453,7 @@ end
 -- Announcements after a counted kill.
 -- ---------------------------------------------------------
 
-local function Announce(killer, victim, killerStreak, endedStreak)
+local function Announce(killer, victim, killerStreak, endedStreak, streakGrew)
 
     local A = CONFIG.ANNOUNCE
 
@@ -403,6 +480,12 @@ local function Announce(killer, victim, killerStreak, endedStreak)
         end
     end
 
+    -- Milestones only when this kill actually raised the
+    -- streak (not for kills on much lower levels).
+    if not streakGrew then
+        return
+    end
+
     values.streak = killerStreak
 
     -- 2. Herald whisper to the killer.
@@ -426,6 +509,24 @@ local function Announce(killer, victim, killerStreak, endedStreak)
 end
 
 -- ---------------------------------------------------------
+-- Kill listeners: other scripts (pvp_xp, bounties...) get a
+-- call after every COUNTED kill. See PvpTracker.OnCountedKill.
+-- ---------------------------------------------------------
+
+local killListeners = {}
+
+local function NotifyListeners(info)
+    for _, listener in ipairs(killListeners) do
+        -- One broken listener must not stop the others or the
+        -- tracker itself.
+        local ok, err = pcall(listener, info)
+        if not ok then
+            PrintError("[PvpTracker] kill listener failed: " .. tostring(err))
+        end
+    end
+end
+
+-- ---------------------------------------------------------
 -- A player-vs-player kill.
 --   byPet: true when a pet/totem/guardian landed the blow
 -- ---------------------------------------------------------
@@ -440,7 +541,10 @@ local function HandleKill(killer, victim, byPet)
         return
     end
 
-    local skipReason = GetSkipReason(killer, victim)
+    local levelGap = killer:GetLevel() - victim:GetLevel()
+    local gapRule = GetGapRule(levelGap)
+
+    local skipReason = GetSkipReason(killer, victim, gapRule)
     local counted = (skipReason == nil)
 
     -- Battleground/arena/dungeon kills are frequent and never
@@ -461,9 +565,11 @@ local function HandleKill(killer, victim, byPet)
 
         local killerEntry = GetEntry(killer)
         killerEntry.kills = killerEntry.kills + 1
-        killerEntry.streak = killerEntry.streak + 1
-        if killerEntry.streak > killerEntry.best then
-            killerEntry.best = killerEntry.streak
+        if gapRule.countsStreak then
+            killerEntry.streak = killerEntry.streak + 1
+            if killerEntry.streak > killerEntry.best then
+                killerEntry.best = killerEntry.streak
+            end
         end
         SaveStats(killer, killerEntry, "kill")
 
@@ -471,11 +577,22 @@ local function HandleKill(killer, victim, byPet)
         victimEntry.streak = 0
         SaveStats(victim, victimEntry, "death")
 
-        Debug("%s killed %s%s: counted. Killer streak %d (best %d), kills %d. Victim streak %d ended.",
-            killer:GetName(), victim:GetName(), byPet and " (pet)" or "",
+        Debug("%s killed %s%s (gap %d): counted. Killer streak %d (best %d), kills %d. Victim streak %d ended.",
+            killer:GetName(), victim:GetName(), byPet and " (pet)" or "", levelGap,
             killerEntry.streak, killerEntry.best, killerEntry.kills, endedStreak)
 
-        Announce(killer, victim, killerEntry.streak, endedStreak)
+        Announce(killer, victim, killerEntry.streak, endedStreak, gapRule.countsStreak)
+
+        NotifyListeners({
+            killer = killer,
+            victim = victim,
+            byPet = byPet,
+            levelGap = levelGap,
+            xpPercent = gapRule.xpPercent,
+            streakGrew = gapRule.countsStreak,
+            killerStreak = killerEntry.streak,
+            endedStreak = endedStreak,
+        })
 
     else
 
@@ -554,6 +671,7 @@ end
 
 math.randomseed(os.time())
 LoadMessages()
+LoadGapRules()
 
 if CONFIG.LOG_KEEP_DAYS > 0 then
     WorldDBExecute(string.format(
@@ -583,6 +701,23 @@ function PvpTracker.GetStats(player)
         streak = entry.streak,
         best = entry.best,
     }
+end
+
+-- Register a function that runs after every COUNTED kill:
+--   PvpTracker.OnCountedKill(function(info) ... end)
+-- info = { killer, victim (Player objects, valid only during
+--          the call), byPet, levelGap (killer - victim),
+--          xpPercent (from pvp_level_gap), streakGrew,
+--          killerStreak (after this kill), endedStreak }
+function PvpTracker.OnCountedKill(listener)
+    if type(listener) == "function" then
+        table.insert(killListeners, listener)
+    end
+end
+
+-- The rule for a level gap: { xpPercent, countsKill, countsStreak }.
+function PvpTracker.GetGapRule(levelGap)
+    return GetGapRule(levelGap)
 end
 
 PrintInfo("[PvpTracker] Loaded.")

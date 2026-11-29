@@ -1,0 +1,193 @@
+-- =========================================================
+-- PVP XP
+-- AzerothCore + ALE
+--
+-- Experience from player kills: on this realm, PvP is the
+-- way to level up (80 -> MaxPlayerLevel).
+--
+-- For every COUNTED kill (see pvp_tracker.lua):
+--
+--   XP = BASE_PERCENT % of the XP the killer needs for their
+--        current level
+--        x level-gap factor  (pvp_level_gap.xp_percent)
+--        x (1 + own streak bonus)
+--        x (1 + bonus for ending the victim's streak)
+--        x zone multiplier   (e.g. the Blood Zone, later)
+--
+-- The XP is given with Player:GiveXP(xp, victim), so the
+-- client shows the normal "<victim> dies, you gain N
+-- experience" line and rested XP applies, exactly as with
+-- creatures.
+--
+-- At the level cap XP can't be gained, so the same formula
+-- pays honor instead (HONOR_BASE for an equal-level kill),
+-- shown with the client's normal honorable-kill message.
+--
+-- Database: acore_world.player_xp_for_level (read once),
+--           acore_scripts.pvp_level_gap (via pvp_tracker)
+-- Depends on: pvp/pvp_tracker.lua
+-- =========================================================
+
+local PvpTracker = require("pvp_tracker")
+
+local CONFIG = {
+    ENABLED = true,
+
+    -- XP for one kill on an equal-level player, as a percent
+    -- of the XP the killer needs for their current level.
+    -- 4 = about 25 kills per level.
+    BASE_PERCENT = 4,
+
+    -- Bonus per kill in the killer's streak before this kill
+    -- (percent), and its cap.
+    STREAK_BONUS_PER_KILL = 5,
+    STREAK_BONUS_MAX = 50,
+
+    -- Bonus per kill of the streak this kill ended (percent),
+    -- and its cap. Ending a 10-streak = +100% (double).
+    ENDED_BONUS_PER_KILL = 10,
+    ENDED_BONUS_MAX = 100,
+
+    -- Must match MaxPlayerLevel in worldserver.conf.
+    MAX_LEVEL = 90,
+
+    -- Honor at the level cap for an equal-level kill, before
+    -- the same factors. 0 = no honor.
+    HONOR_BASE = 20,
+
+    XP_TABLE = "acore_world.player_xp_for_level",
+}
+
+-- Opcode for the client's honorable-kill message
+-- (Server/Protocol/Opcodes.h, used by Player::RewardHonor).
+local SMSG_PVP_CREDIT = 0x28C
+
+local PvpXp = {}
+
+-- ---------------------------------------------------------
+-- XP needed per level, cached at load:
+--   xpForLevel[L] = XP to go from level L to L+1
+-- ---------------------------------------------------------
+
+local xpForLevel = {}
+
+local function LoadXpTable()
+
+    local result = WorldDBQuery("SELECT Level, Experience FROM " .. CONFIG.XP_TABLE)
+    local count = 0
+
+    if result then
+        repeat
+            xpForLevel[result:GetUInt32(0)] = result:GetUInt32(1)
+            count = count + 1
+        until not result:NextRow()
+    end
+
+    if count == 0 then
+        PrintError("[PvpXp] " .. CONFIG.XP_TABLE .. " is empty; PvP XP is disabled.")
+    end
+end
+
+-- ---------------------------------------------------------
+-- Zone multipliers (zoneId -> factor), set by other scripts
+-- such as the Blood Zone. 1.0 when not set.
+-- ---------------------------------------------------------
+
+local zoneMultipliers = {}
+
+function PvpXp.SetZoneMultiplier(zoneId, factor)
+    if type(zoneId) == "number" and type(factor) == "number" and factor >= 0 then
+        zoneMultipliers[zoneId] = factor
+    end
+end
+
+function PvpXp.ClearZoneMultiplier(zoneId)
+    zoneMultipliers[zoneId] = nil
+end
+
+-- ---------------------------------------------------------
+-- The combined factor for a kill (1.0 = an equal-level kill
+-- with no bonuses).
+-- ---------------------------------------------------------
+
+local function KillFactor(info)
+
+    -- Streak before this kill (the kill itself doesn't give
+    -- itself a bonus).
+    local priorStreak = info.killerStreak
+    if info.streakGrew then
+        priorStreak = priorStreak - 1
+    end
+
+    local streakBonus = math.min(priorStreak * CONFIG.STREAK_BONUS_PER_KILL, CONFIG.STREAK_BONUS_MAX)
+    local endedBonus = math.min(info.endedStreak * CONFIG.ENDED_BONUS_PER_KILL, CONFIG.ENDED_BONUS_MAX)
+    local zoneFactor = zoneMultipliers[info.victim:GetZoneId()] or 1
+
+    return (info.xpPercent / 100)
+        * (1 + streakBonus / 100)
+        * (1 + endedBonus / 100)
+        * zoneFactor
+end
+
+-- ---------------------------------------------------------
+-- Honor at the cap, with the client's own message.
+-- Packet layout as in Player::RewardHonor:
+--   int32 honor, ObjectGuid victim, uint32 rank (0 = none).
+-- ---------------------------------------------------------
+
+local function GiveHonor(killer, victim, honor)
+
+    local packet = CreatePacket(SMSG_PVP_CREDIT, 4 + 8 + 4)
+    packet:WriteLong(honor)
+    packet:WriteGUID(victim:GetGUID())
+    packet:WriteULong(0)
+    killer:SendPacket(packet)
+
+    killer:ModifyHonorPoints(honor)
+end
+
+-- ---------------------------------------------------------
+-- Called by pvp_tracker after every counted kill.
+-- ---------------------------------------------------------
+
+local function OnCountedKill(info)
+
+    if not CONFIG.ENABLED then
+        return
+    end
+
+    local killer, victim = info.killer, info.victim
+
+    if not killer or not victim or not killer:IsInWorld() then
+        return
+    end
+
+    local factor = KillFactor(info)
+
+    if factor <= 0 then
+        return
+    end
+
+    local level = killer:GetLevel()
+    local needed = xpForLevel[level]
+
+    if level < CONFIG.MAX_LEVEL and needed then
+        local xp = math.floor(needed * CONFIG.BASE_PERCENT / 100 * factor)
+        if xp > 0 then
+            -- With a victim: native XP message + rested bonus.
+            killer:GiveXP(xp, victim)
+        end
+    elseif CONFIG.HONOR_BASE > 0 then
+        local honor = math.floor(CONFIG.HONOR_BASE * factor)
+        if honor > 0 then
+            GiveHonor(killer, victim, honor)
+        end
+    end
+end
+
+LoadXpTable()
+PvpTracker.OnCountedKill(OnCountedKill)
+
+PrintInfo("[PvpXp] Loaded.")
+
+return PvpXp

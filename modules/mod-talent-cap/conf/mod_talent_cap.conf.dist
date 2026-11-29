@@ -1,0 +1,27 @@
+[worldserver]
+
+###################################################################################################
+#  TALENT CAP
+#
+#   TalentCap.Enable
+#       Description: Limit the number of talent points a character can have, whatever its level.
+#                    Applies to every recalculation of talent points: character creation, login,
+#                    level-up, talent reset, dual-spec activation and quest talent rewards.
+#                    Pet talents are not affected.
+#       Default:     1 - (Enabled)
+#                    0 - (Disabled, the core's normal "level - 9" rule applies)
+
+TalentCap.Enable = 1
+
+#   TalentCap.MaxPoints
+#       Description: Highest number of talent points (spent + free). The core gives level - 9 points
+#                    (71 at level 80, 81 at level 90), plus any bonus points. Characters that are
+#                    owed more get exactly this many. Rate.Talent is applied afterwards, so with
+#                    Rate.Talent = 2 the effective cap is MaxPoints x 2. Characters that already
+#                    spent more than the cap get their talents reset at their next login (GM
+#                    accounts with the skip permission just get 0 free points).
+#       Default:     71 - (the normal maximum at level 80)
+
+TalentCap.MaxPoints = 71
+
+###################################################################################################

@@ -11,7 +11,8 @@ compiled in.
 | System | What it does | Status | Docs |
 |---|---|---|---|
 | **Chaos Welcome** | A real (offline) character whispers each player a dark, battle-focused greeting shortly after login. Faction-specific messages, placeholders, no repeats, relog cooldown. | v1.0.0, ready to deploy | [`welcome/README.md`](welcome/README.md) |
-| **PvP Kill Tracker** | Records open-world player kills with farm protection: kills, deaths, streaks. Herald whispers and server-wide announcements for streaks, plus a leaderboard view for a website. | v1.1.0, ready to deploy | [`pvp/README.md`](pvp/README.md) |
+| **PvP Kill Tracker** | Records open-world player kills with farm protection and level-gap rules: kills, deaths, streaks. **XP from PvP** (honor at the cap), herald whispers and server-wide announcements for streaks, a leaderboard view for a website. | v1.2.0, ready to deploy | [`pvp/README.md`](pvp/README.md) |
+| **mod-talent-cap** (C++ module) | Caps talent points (default 71) for realms above level 80, on every path including dual-spec switches. | v1.0.0 | [`modules/mod-talent-cap/README.md`](modules/mod-talent-cap/README.md) |
 | **chat_utils** (shared) | Whispers from a real character or a made-up name, server-wide lines, placeholders, zone names. | v1.1.0 | [`utilities/README.md`](utilities/README.md) |
 
 ## Layout
@@ -24,6 +25,9 @@ lua_scripts/            ← this repository = your worldserver's ALE.ScriptPath 
 ├── utilities/          ← shared helpers, used by several systems
 │   ├── chat_utils.lua
 │   └── README.md
+├── modules/            ← AzerothCore C++ modules (need a core rebuild; ALE ignores them)
+│   └── mod-talent-cap/
+├── progression/sql/    ← one-time core data (e.g. level 81–90 tables)
 └── welcome/            ← one folder per system: Lua, README, SQL
     ├── welcome_system.lua
     ├── README.md
@@ -48,6 +52,24 @@ Pick **one** of these:
 Then follow the system's own README (database tables, settings), and type `.reload ale` or restart the worldserver.
 
 `extensions/` (ObjectVariables, StackTracePlus, …) isn't part of this repository: mod-ale installs it itself.
+
+## C++ modules
+
+A few things can't be done from Lua, because ALE doesn't expose the core hook. Those live in `modules/` as normal
+AzerothCore modules. AzerothCore builds modules from `azerothcore/modules/`, so link (or copy) each one there and
+rebuild:
+
+```bash
+ln -s /path/to/lua_scripts/modules/mod-talent-cap /path/to/azerothcore/modules/mod-talent-cap
+cd /path/to/azerothcore/build && cmake .. && make -j<jobs> && make install
+```
+
+Each module's README covers its config file and options.
+
+## Core data (`progression/sql/`)
+
+One-time SQL for the core databases, e.g. `level_cap_90.sql` adds the level 81–90 rows needed for
+`MaxPlayerLevel = 90`. Each file explains what it changes and includes undo statements.
 
 ## Rules for scripts in this repository
 

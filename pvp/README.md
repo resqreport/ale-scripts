@@ -1,10 +1,14 @@
-# PvP Kill Tracker — kills, streaks, announcements, leaderboard
+# PvP Kill Tracker — kills, streaks, XP, announcements, leaderboard
 
 A **pure Lua** system for **AzerothCore 3.3.5a + ALE** (`mod-ale`), built for a free-for-all PvP realm.
 
 - Records every open-world player-vs-player kill, and keeps lifetime stats per character: **kills, deaths, current
   streak, best streak**.
 - **Farm protection:** repeat kills, kills on much lower levels, and kills between players on the same IP don't count.
+- **Level-gap rules** (`pvp_level_gap`): the bigger the gap below the killer, the less a kill is worth, down to
+  nothing. Killing someone *above* your level pays extra.
+- **XP from PvP** (`pvp_xp.lua`): counted kills give experience, with the client's normal "you gain N experience" line
+  and rested XP. At the level cap they give honor instead.
 - **Pet, demon, totem and guardian kills** are credited to their owner.
 - **Announcements:**
   - The killer's faction herald whispers them at streak milestones.
@@ -26,17 +30,18 @@ Slayer ended Gorehowl's streak of 12 kills. Every hero falls eventually.
 2. [Files](#files)
 3. [Installation](#installation)
 4. [Rules: what counts](#rules-what-counts)
-5. [Announcements](#announcements)
-6. [Configuration](#configuration)
-7. [Managing announcement texts](#managing-announcement-texts)
-8. [Database tables](#database-tables)
-9. [Website / leaderboard queries](#website--leaderboard-queries)
-10. [Using the stats from other scripts](#using-the-stats-from-other-scripts)
-11. [How it works](#how-it-works)
-12. [Performance](#performance)
-13. [Known limitations](#known-limitations)
-14. [Troubleshooting / FAQ](#troubleshooting--faq)
-15. [Uninstalling](#uninstalling)
+5. [XP and honor from kills](#xp-and-honor-from-kills)
+6. [Announcements](#announcements)
+7. [Configuration](#configuration)
+8. [Managing announcement texts](#managing-announcement-texts)
+9. [Database tables](#database-tables)
+10. [Website / leaderboard queries](#website--leaderboard-queries)
+11. [Using the stats from other scripts](#using-the-stats-from-other-scripts)
+12. [How it works](#how-it-works)
+13. [Performance](#performance)
+14. [Known limitations](#known-limitations)
+15. [Troubleshooting / FAQ](#troubleshooting--faq)
+16. [Uninstalling](#uninstalling)
 
 ---
 
@@ -59,9 +64,12 @@ Slayer ended Gorehowl's streak of 12 kills. Every hero falls eventually.
 lua_scripts/
 ├── utilities/chat_utils.lua      ← REQUIRED (shared helpers)
 └── pvp/
-    ├── pvp_tracker.lua           ← the system
+    ├── pvp_tracker.lua           ← kill tracking, rules, announcements, API
+    ├── pvp_xp.lua                ← XP / honor from counted kills (optional)
     ├── README.md                 ← this file
-    └── sql/pvp_install.sql       ← tables, view, 26 announcement texts
+    └── sql/
+        ├── pvp_install.sql       ← fresh install: tables, view, level-gap rules, 26 announcement texts
+        └── updates/              ← upgrades for older installs, run in name order
 ```
 
 Filenames must be unique across your whole `lua_scripts/` tree, and the helper is loaded with
@@ -75,14 +83,19 @@ Filenames must be unique across your whole `lua_scripts/` tree, and the helper i
    ```bash
    mysql -u root -p < lua_scripts/pvp/sql/pvp_install.sql
    ```
-   This creates `pvp_player_stats`, `pvp_kill_log`, `pvp_messages` and the view `pvp_top_killers` in `acore_scripts`.
-   It's safe to re-run.
+   This creates `pvp_player_stats`, `pvp_kill_log`, `pvp_messages`, `pvp_level_gap` and the view `pvp_top_killers` in
+   `acore_scripts`. It's safe to re-run.
+
+   **Upgrading from v1.1.0?** Run `sql/updates/2026_11_29_01_level_gap.sql` instead. It adds `pvp_level_gap`, which
+   replaces the old `MAX_LEVEL_GAP` setting.
 2. **Permissions:** the worldserver's world-DB user (`WorldDatabaseInfo`) needs
    `SELECT, INSERT, UPDATE, DELETE` on `acore_scripts`. See the comment at the end of the SQL file.
 3. **Heralds:** set up as in the welcome system (`CONFIG.HERALDS` in `utilities/chat_utils.lua`). Optional.
-4. **Copy** `utilities/` and `pvp/` into `lua_scripts/`, then `.reload ale` or restart.
+4. **Copy** `utilities/` and `pvp/` into `lua_scripts/`, then `.reload ale` or restart. Don't want XP from kills? Leave
+   out `pvp_xp.lua`, or set its `ENABLED = false`.
 5. **Test:**
-   - The worldserver output shows `[PvpTracker] 26 announcement texts loaded.` and `[PvpTracker] Loaded.`
+   - The worldserver output shows `[PvpTracker] 26 announcement texts loaded.`, `[PvpTracker] Loaded.` and
+     `[PvpXp] Loaded.`
    - Under systemd these lines can arrive late. Check the database instead, as shown below.
    - Kill a player in the open world, then:
      ```sql
@@ -93,14 +106,39 @@ Filenames must be unique across your whole `lua_scripts/` tree, and the helper i
 
 ## Rules: what counts
 
-A kill is **counted** (adds to the killer's kills and streak, and to the victim's deaths) only if **all** of these hold:
+A kill is **counted** (adds to the killer's kills, and to the victim's deaths) only if **all** of these hold:
 
 | Rule | Default | `skip_reason` if broken |
 |---|---|---|
 | Open world: not a dungeon, raid, battleground or arena | always | not logged at all |
 | Not the same killer → victim again within `REPEAT_KILL_SECONDS` | 600 s (10 min) | `repeat` |
-| Victim no more than `MAX_LEVEL_GAP` levels below the killer | 10 | `low_level` |
+| The level gap allows it (`pvp_level_gap.counts_kill`) | a gap of 5+ below doesn't count | `low_level` |
 | Killer and victim not on the same IP (`SKIP_SAME_IP`) | on | `same_ip` |
+
+### Level gap (`pvp_level_gap`)
+
+The gap is **killer level − victim level**. It decides whether the kill counts, whether it raises the killer's streak,
+and how much XP or honor it's worth:
+
+| Gap | Example | XP / honor | Counts as a kill | Raises the streak |
+|---|---|---|---|---|
+| −5 or less | an 82 kills an 87 | 150% | yes | yes |
+| −4 … −1 | | 140 … 110% (+10% per level) | yes | yes |
+| 0 | 85 kills 85 | 100% | yes | yes |
+| 1 | | 75% | yes | yes |
+| 2 | | 50% | yes | yes |
+| 3 | | 25% | yes | **no** |
+| 4 | | 10% | yes | **no** |
+| 5 or more | a 90 kills an 84 | 0% | **no** (`low_level`) | no |
+
+Gaps beyond the lowest and highest rows use those rows. If a row in the middle is deleted, the next smaller gap's row
+is used. Change the table with SQL, then `.reload ale`. If the table is missing, the built-in copy above is used and
+an error is printed.
+
+Kills that count but don't raise the streak still add to `kills`, still end the victim's streak, and still give XP.
+They trigger no milestone whispers or milestone announcements, so ganking lower levels can't farm streak glory.
+
+### Other rules
 
 - **Faction doesn't matter:** Horde killing Horde counts the same.
 - **Pet kills count for the owner** (`by_pet = 1` in the log).
@@ -115,9 +153,40 @@ A kill is **counted** (adds to the killer's kills and streak, and to the victim'
 
 ---
 
+## XP and honor from kills
+
+`pvp_xp.lua` gives every **counted** kill experience. On this realm that's the way to level up.
+
+```text
+XP = BASE_PERCENT % of the XP the killer needs for their current level
+     × level-gap factor        (pvp_level_gap.xp_percent)
+     × (1 + own streak bonus)  (+5% per kill in the streak before this kill, max +50%)
+     × (1 + ending bonus)      (+10% per kill of the streak this kill ended, max +100%)
+     × zone multiplier         (1.0; set by other scripts, e.g. a bonus zone)
+```
+
+- **Default `BASE_PERCENT = 4`:** an equal-level kill gives 4% of a level, so about **25 kills per level**. Example at
+  level 85: 4% of 1,770,280 = 70,811 XP.
+- **Native feedback:** the XP is given with `Player:GiveXP(xp, victim)`, so the client shows its normal
+  "*Victim dies, you gain N experience*" line, and **rested XP applies**, exactly as with creatures.
+- **Hunting pays:** ending someone's 10-streak doubles the XP.
+- **At the level cap (`MAX_LEVEL`)** XP can't be gained, so the same factors pay **honor** instead (`HONOR_BASE = 20`
+  for an equal-level kill). It comes with the client's normal honorable-kill message (`SMSG_PVP_CREDIT`) and is added
+  with `ModifyHonorPoints`.
+- **A killer who is dead at the moment of the kill** (e.g. their pet finished the fight) gets no XP. That's the core's
+  own rule in `Player::GiveXP`.
+- **The core also awards its own honor** for cross-faction kills of non-gray victims, so at the cap such a kill gives
+  both.
+
+`MAX_LEVEL` must match `MaxPlayerLevel` in `worldserver.conf`. The XP table is read from
+`acore_world.player_xp_for_level` once at load; a level with no row (the cap itself) means honor.
+
+---
+
 ## Announcements
 
-Only **counted** kills trigger announcements.
+Only **counted** kills trigger announcements, and milestone announcements only come from kills that raised the streak
+(see [Level gap](#level-gap-pvp_level_gap)).
 
 | When | Who sees it | How |
 |---|---|---|
@@ -137,8 +206,7 @@ At the top of `pvp/pvp_tracker.lua`. After changing anything, `.reload ale`.
 local CONFIG = {
     REALM_ID = 1,
     REPEAT_KILL_SECONDS = 600,
-    MAX_LEVEL_GAP = 10,
-    SKIP_SAME_IP = true,
+    SKIP_SAME_IP = true,     -- level-gap rules are in the pvp_level_gap table
     LOG_KEEP_DAYS = 90,      -- kill log rows older than this are deleted at load; 0 = keep all
     DEBUG = false,           -- print every kill decision (see "Known limitations" about systemd)
 
@@ -156,6 +224,20 @@ local CONFIG = {
 
 You can add any milestone, for example `WHISPER_AT = { 3, 5, 10, 15, 25, 50, 75, 100 }`. For a milestone without its own
 texts, the fallback texts (`streak = 0`) are used.
+
+At the top of `pvp/pvp_xp.lua`:
+
+```lua
+local CONFIG = {
+    ENABLED = true,
+    BASE_PERCENT = 4,            -- % of the level's XP for an equal-level kill (4 = ~25 kills per level)
+    STREAK_BONUS_PER_KILL = 5,   STREAK_BONUS_MAX = 50,
+    ENDED_BONUS_PER_KILL = 10,   ENDED_BONUS_MAX = 100,
+    MAX_LEVEL = 90,              -- must match MaxPlayerLevel
+    HONOR_BASE = 20,             -- honor at the cap for an equal-level kill; 0 = none
+    XP_TABLE = "acore_world.player_xp_for_level",
+}
+```
 
 ---
 
@@ -230,6 +312,17 @@ older than `LOG_KEEP_DAYS` are deleted when the script loads.
 
 See [Managing announcement texts](#managing-announcement-texts).
 
+### `pvp_level_gap`: level-gap rules
+
+| Column | Meaning |
+|---|---|
+| `level_gap` | PK. Killer level − victim level (negative = victim is higher) |
+| `xp_percent` | XP/honor in percent of an equal-level kill |
+| `counts_kill` | 0 = the kill doesn't count at all (`low_level`) |
+| `counts_streak` | 0 = counts as a kill but doesn't raise the killer's streak |
+
+Defaults and meaning: see [Level gap](#level-gap-pvp_level_gap).
+
 ### `pvp_top_killers`: view
 
 Characters with at least one kill, sorted by kills, then best streak, then fewest deaths. Adds
@@ -282,6 +375,25 @@ local stats = PvpTracker.GetStats(player)   -- { kills, deaths, streak, best } (
 if stats and stats.streak >= 10 then
     -- e.g. a bounty system puts a price on this player's head
 end
+
+-- React to every counted kill (this is how pvp_xp.lua works):
+PvpTracker.OnCountedKill(function(info)
+    -- info.killer, info.victim  (Player objects, valid only during this call)
+    -- info.byPet, info.levelGap, info.xpPercent, info.streakGrew,
+    -- info.killerStreak (after this kill), info.endedStreak
+end)
+
+local rule = PvpTracker.GetGapRule(3)   -- { xpPercent = 25, countsKill = true, countsStreak = false }
+```
+
+Listeners run in a protected call: an error in one is printed and doesn't stop the tracker or other listeners.
+
+`pvp_xp.lua` also has a small API, for bonus-zone scripts:
+
+```lua
+local PvpXp = require("pvp_xp")
+PvpXp.SetZoneMultiplier(331, 2.0)   -- double XP/honor for kills in Ashenvale
+PvpXp.ClearZoneMultiplier(331)
 ```
 
 ---

@@ -1,5 +1,21 @@
 # Changelog
 
+## v1.2.0 (2026-11-29)
+
+### mod-talent-cap (`modules/mod-talent-cap/`), new
+- C++ module: caps talent points at `TalentCap.MaxPoints` (71) through `OnPlayerCalculateTalentsPoints`.
+
+### PvP (`pvp/`)
+- New `pvp_xp.lua`: XP from counted kills (4% of a level per equal-level kill, level-gap factor, streak and
+  streak-ending bonuses, zone multiplier API); honor at the level cap with the native honorable-kill message.
+- New table `pvp_level_gap` (update `2026_11_29_01_level_gap.sql`): XP share, whether a kill counts, whether it raises
+  the streak, per level gap. Replaces `MAX_LEVEL_GAP` (old default 10, now a gap of 5+ doesn't count).
+- Kills at a gap of 3–4 count but don't raise the streak, and trigger no milestone announcements.
+- New API: `PvpTracker.OnCountedKill(fn)`, `PvpTracker.GetGapRule(gap)`, `PvpXp.SetZoneMultiplier/ClearZoneMultiplier`.
+
+### Progression (`progression/sql/`), new
+- `level_cap_90.sql`: level 81–90 rows for `player_xp_for_level`, `player_class_stats`, `pet_levelstats`.
+
 ## v1.1.0 (2026-11-29)
 
 ### PvP Kill Tracker (`pvp/`), new
