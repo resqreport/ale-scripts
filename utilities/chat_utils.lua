@@ -81,19 +81,19 @@ local function LoadHeralds()
                     guid = GetPlayerGUID(result:GetUInt32(0)),
                     name = result:GetString(1),
                 }
-                print(string.format(
+                PrintInfo(string.format(
                     "[ChatUtils] Herald for team %d: %s (guid %u).",
                     teamId, heraldCache[teamId].name, result:GetUInt32(0)
                 ))
             else
-                print(string.format(
+                PrintError(string.format(
                     "[ChatUtils] WARNING: herald character '%s' not found.",
                     heraldName
                 ))
             end
 
         else
-            print("[ChatUtils] WARNING: invalid herald name in CONFIG.")
+            PrintError("[ChatUtils] WARNING: invalid herald name in CONFIG.")
         end
 
     end
@@ -240,6 +240,71 @@ function ChatUtils.WhisperFrom(player, senderName, text)
     player:SendPacket(packet)
 
     return true
+end
+
+-- ---------------------------------------------------------
+-- Replace {key} placeholders in text with values[key].
+-- Unknown or missing keys are left as typed. A function
+-- replacement is used so "%" in a value is never read as a
+-- gsub pattern.
+--   ChatUtils.FillPlaceholders("Hi {player}", { player = "Bob" })
+-- ---------------------------------------------------------
+
+function ChatUtils.FillPlaceholders(text, values)
+
+    return (string.gsub(text, "{(%a+)}", function(key)
+        local value = values[key]
+        if value ~= nil then
+            return tostring(value)
+        end
+        return nil
+    end))
+end
+
+-- ---------------------------------------------------------
+-- Name of the zone the player is in, or nil if unknown.
+-- GetAreaName raises a Lua error for an invalid ID, so the
+-- call is protected.
+-- ---------------------------------------------------------
+
+function ChatUtils.GetZoneName(player)
+
+    if not player then
+        return nil
+    end
+
+    local zoneId = player:GetZoneId()
+
+    if not zoneId or zoneId == 0 then
+        return nil
+    end
+
+    local ok, name = pcall(GetAreaName, zoneId)
+
+    if not ok or type(name) ~= "string" or name == "" then
+        return nil
+    end
+
+    return name
+end
+
+-- ---------------------------------------------------------
+-- Send a system line (yellow, colour codes allowed) to every
+-- player in the world. Unlike SendWorldMessage it has no
+-- "[SERVER]" prefix. Meant for rare events, not spam.
+-- ---------------------------------------------------------
+
+function ChatUtils.SendToAll(text)
+
+    if type(text) ~= "string" or text == "" then
+        return
+    end
+
+    for _, player in ipairs(GetPlayersInWorld() or {}) do
+        if player:IsInWorld() then
+            player:SendBroadcastMessage(text)
+        end
+    end
 end
 
 return ChatUtils

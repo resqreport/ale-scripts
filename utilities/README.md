@@ -17,8 +17,11 @@ and setup of the herald characters: see `../welcome/README.md`, [Installation st
 | `ChatUtils.WhisperAsCharacter(player, guid, text)` | A real player whisper from **any** character, online or offline. `guid` is a full player GUID: `GetPlayerGUID(lowGuid)` | `false` on invalid input |
 | `ChatUtils.WhisperFrom(player, name, text)` | `[name] whispers: text` from a made-up name (creature-style whisper, nothing clickable) | `false` on invalid input |
 | `ChatUtils.GetHerald(player)` | — | `{ guid = ObjectGuid, name = "Pawfurry" }` or `nil` |
+| `ChatUtils.SendToAll(text)` | A yellow system line (colour codes allowed) to **everyone** in the world, with no `[SERVER]` tag | — |
+| `ChatUtils.FillPlaceholders(text, values)` | — | `text` with every `{key}` replaced by `values[key]`; unknown keys are left as typed |
+| `ChatUtils.GetZoneName(player)` | — | The player's zone name, e.g. `"Ashenvale"`, or `nil` |
 
-All of them send to that **one player only**, and do nothing (returning `false`) if the player is `nil`, not in the
+The whisper functions send to that **one player only**, and do nothing (returning `false`) if the player is `nil`, not in the
 world, or the text is empty.
 
 Recommended pattern, with fallbacks:
@@ -34,4 +37,6 @@ Notes:
 
 - The herald GUIDs are looked up once, when the file loads. After renaming or recreating a herald, `.reload ale`.
 - Replies to a herald (`/r`) currently get "No player named … is currently playing".
+- `SendToAll` is for rare events (it loops over every online player). Don't call it on frequent events.
 - Text is sent as-is. Never pass raw player input into the text without validating it first.
+- Used by: `welcome/` (herald whispers), `pvp/` (whispers, announcements, placeholders).

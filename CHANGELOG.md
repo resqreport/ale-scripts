@@ -1,5 +1,20 @@
 # Changelog
 
+## v1.1.0 (2026-11-29)
+
+### PvP Kill Tracker (`pvp/`), new
+- Open-world PvP kill tracking with farm protection (repeat pair, level gap, same IP); pet kills credited to the owner;
+  any death ends the streak.
+- `pvp_player_stats`, `pvp_kill_log`, `pvp_messages`, view `pvp_top_killers`.
+- Herald whispers at streak milestones; server-wide lines for big streaks and ended streaks; 26 default texts.
+- Public API: `PvpTracker.GetStats(player)`.
+
+### chat_utils
+- New: `SendToAll`, `FillPlaceholders`, `GetZoneName`.
+
+### All scripts
+- Log through `PrintInfo` / `PrintError` instead of `print`.
+
 ## v1.0.0 (2026-11-28)
 
 First release.

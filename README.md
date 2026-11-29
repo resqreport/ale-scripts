@@ -11,7 +11,8 @@ compiled in.
 | System | What it does | Status | Docs |
 |---|---|---|---|
 | **Chaos Welcome** | A real (offline) character whispers each player a dark, battle-focused greeting shortly after login. Faction-specific messages, placeholders, no repeats, relog cooldown. | v1.0.0, ready to deploy | [`welcome/README.md`](welcome/README.md) |
-| **chat_utils** (shared) | Whispers to one player from a real character or a made-up name. Used by Chaos Welcome. | v1.0.0 | [`utilities/README.md`](utilities/README.md) |
+| **PvP Kill Tracker** | Records open-world player kills with farm protection: kills, deaths, streaks. Herald whispers and server-wide announcements for streaks, plus a leaderboard view for a website. | v1.1.0, ready to deploy | [`pvp/README.md`](pvp/README.md) |
+| **chat_utils** (shared) | Whispers from a real character or a made-up name, server-wide lines, placeholders, zone names. | v1.1.0 | [`utilities/README.md`](utilities/README.md) |
 
 ## Layout
 

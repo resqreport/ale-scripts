@@ -182,7 +182,7 @@ local function SendWelcomeMessage(eventId, delay, repeats, player)
     )
 
     if not messageId or not messageText then
-        print("[ChaosWelcome] No enabled welcome messages found.")
+        PrintError("[ChaosWelcome] No enabled welcome messages found.")
         return
     end
 
@@ -289,4 +289,4 @@ end
 
 RegisterPlayerEvent(CONFIG.LOGIN_EVENT, OnPlayerLogin)
 
-print("[ChaosWelcome] Loaded.")
+PrintInfo("[ChaosWelcome] Loaded.")
