@@ -1,5 +1,25 @@
 # Changelog
 
+## v1.3.0 (2026-11-29)
+
+### AIO (`aio/`, `addons/`), new
+- AIO by Rochet2 (commit `087e279`, GPL-2.0) vendored in `aio/`, with a local patch: the `.aio` server commands are
+  GM-only (`aio/PATCHES.md`).
+- `addons/bloodzone_ui.lua`: the Blood Zone frame (zone, live timer, your kills, top-killer icon with tooltip) and a
+  minimap button (status tooltip, show/hide, draggable, round purple pulse inside the zone). Settings are saved per
+  character.
+
+### Blood Zone (`bloodzone/`), new
+- Rotating 2-hour hot zone across 10 zones (Eastern Kingdoms, Kalimdor, Northrend): x2 XP/honor through
+  `PvpXp.SetZoneMultiplier`, decorations through script-only game events 200–209 (`world_event = 5`), forced
+  weather, announcements (start, 30/10 minutes left, end), centre-screen message on entering/leaving the zone, state kept
+  across restarts, `.bloodzone` status for everyone, GM `.bloodzone next | set <zoneId>`.
+- Blood Zone buff ("Reported Kills", 61127): timer = time left, stack number = counted kills in the zone.
+- New `ChatUtils.BossWhisper`; zone messages in the boss-emote frame, in purple, three lines (`MESSAGE_STYLE`,
+  `MESSAGE_COLOR`).
+- `bloodzone_world.sql` (acore_world: 4 zero-chance weather rows, 10 events, 80 test decorations) and
+  `bloodzone_install.sql` (acore_scripts: zones, state, texts).
+
 ## v1.2.0 (2026-11-29)
 
 ### mod-talent-cap (`modules/mod-talent-cap/`), new

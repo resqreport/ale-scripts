@@ -17,6 +17,7 @@ and setup of the herald characters: see `../welcome/README.md`, [Installation st
 | `ChatUtils.WhisperAsCharacter(player, guid, text)` | A real player whisper from **any** character, online or offline. `guid` is a full player GUID: `GetPlayerGUID(lowGuid)` | `false` on invalid input |
 | `ChatUtils.WhisperFrom(player, name, text)` | `[name] whispers: text` from a made-up name (creature-style whisper, nothing clickable) | `false` on invalid input |
 | `ChatUtils.GetHerald(player)` | — | `{ guid = ObjectGuid, name = "Pawfurry" }` or `nil` |
+| `ChatUtils.BossWhisper(player, name, text)` | Big orange text in the middle of the screen (boss-emote frame), plus a chat line from `name`. One player only | `false` on invalid input |
 | `ChatUtils.SendToAll(text)` | A yellow system line (colour codes allowed) to **everyone** in the world, with no `[SERVER]` tag | — |
 | `ChatUtils.FillPlaceholders(text, values)` | — | `text` with every `{key}` replaced by `values[key]`; unknown keys are left as typed |
 | `ChatUtils.GetZoneName(player)` | — | The player's zone name, e.g. `"Ashenvale"`, or `nil` |

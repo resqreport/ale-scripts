@@ -44,12 +44,14 @@ local CONFIG = {
 --   SMSG_MESSAGECHAT         Server/Protocol/Opcodes.h
 --   CHAT_MSG_WHISPER         shared/SharedDefines.h
 --   CHAT_MSG_MONSTER_WHISPER shared/SharedDefines.h
+--   CHAT_MSG_RAID_BOSS_WHISPER shared/SharedDefines.h
 --   LANG_UNIVERSAL           shared/SharedDefines.h
 -- ---------------------------------------------------------
 
 local SMSG_MESSAGECHAT         = 0x096
 local CHAT_MSG_WHISPER         = 0x07
 local CHAT_MSG_MONSTER_WHISPER = 0x0F
+local CHAT_MSG_RAID_BOSS_WHISPER = 0x2A
 local LANG_UNIVERSAL           = 0
 local CHAT_TAG_NONE            = 0
 
@@ -187,20 +189,16 @@ function ChatUtils.HeraldWhisper(player, text)
 end
 
 -- ---------------------------------------------------------
--- Send a private whisper to one player from a named sender
--- that does not need to exist in the world.
---
--- Shown in the client's whisper colour as:
---   [senderName] whispers: text
+-- Internal: a "monster" chat line with a sender NAME (no real
+-- sender object), to one player only. Used by WhisperFrom
+-- and BossWhisper.
 --
 -- The packet layout mirrors ChatHandler::BuildChatPacket
--- (src/server/game/Chat/Chat.cpp) for monster chat types.
--- The reply command (/r) does nothing, because there is no real sender.
---
--- Returns true when sent, false when the input was invalid.
+-- (src/server/game/Chat/Chat.cpp) for monster chat types
+-- (MONSTER_WHISPER, RAID_BOSS_WHISPER, ... share one layout).
 -- ---------------------------------------------------------
 
-function ChatUtils.WhisperFrom(player, senderName, text)
+local function SendNamedChat(player, chatType, senderName, text)
 
     if not player or not player:IsInWorld() then
         return false
@@ -225,7 +223,7 @@ function ChatUtils.WhisperFrom(player, senderName, text)
 
     local packet = CreatePacket(SMSG_MESSAGECHAT, packetSize)
 
-    packet:WriteUByte(CHAT_MSG_MONSTER_WHISPER) -- chat type
+    packet:WriteUByte(chatType)                 -- chat type
     packet:WriteLong(LANG_UNIVERSAL)            -- language
     packet:WriteGUID(0)                         -- sender GUID (none)
     packet:WriteULong(0)                        -- flags
@@ -240,6 +238,35 @@ function ChatUtils.WhisperFrom(player, senderName, text)
     player:SendPacket(packet)
 
     return true
+end
+
+-- ---------------------------------------------------------
+-- Send a private whisper to one player from a named sender
+-- that does not need to exist in the world.
+--
+-- Shown in the client's whisper colour as:
+--   [senderName] whispers: text
+--
+-- The reply command (/r) does nothing, because there is no real sender.
+--
+-- Returns true when sent, false when the input was invalid.
+-- ---------------------------------------------------------
+
+function ChatUtils.WhisperFrom(player, senderName, text)
+    return SendNamedChat(player, CHAT_MSG_MONSTER_WHISPER, senderName, text)
+end
+
+-- ---------------------------------------------------------
+-- Big orange text in the middle of the screen (the client's
+-- boss-emote frame, like "Malygos sets his eyes on you!"),
+-- shown to this one player only. The client also writes it
+-- to the chat window as a boss whisper from senderName.
+--
+-- Returns true when sent, false when the input was invalid.
+-- ---------------------------------------------------------
+
+function ChatUtils.BossWhisper(player, senderName, text)
+    return SendNamedChat(player, CHAT_MSG_RAID_BOSS_WHISPER, senderName, text)
 end
 
 -- ---------------------------------------------------------

@@ -1,0 +1,685 @@
+-- =========================================================
+-- BLOOD ZONE
+-- AzerothCore + ALE
+--
+-- One open-world zone at a time is the Blood Zone for
+-- DURATION_MINUTES. Inside it, counted PvP kills give
+-- XP_MULTIPLIER times the XP/honor (via pvp_xp.lua). Then the
+-- next zone is picked at random (never the same one twice in
+-- a row, unless only one zone is enabled).
+--
+-- While a zone is active:
+--   * its game event (acore_world.game_event, world_event 5)
+--     is running, so its decorations are spawned
+--   * its weather is forced and re-applied every
+--     WEATHER_REFRESH_MINUTES (the core changes weather every
+--     10 minutes)
+--   * players entering it get a message in the middle of the
+--     screen ("Blood Zone: <zone> - N minutes left ..."), and
+--     another one when they leave (MESSAGE_STYLE)
+--   * players inside it have a buff (BUFF_SPELL, "Reported
+--     Kills") whose timer shows the time left and whose stack
+--     number shows their counted kills in this Blood Zone
+--   * everyone online gets announcements: start, REMAINING_AT
+--     minutes left, end
+--   * players with the AIO_Client addon see the Blood Zone
+--     frame (zone, timer, their kills, top killer); see
+--     addons/bloodzone_ui.lua
+--
+-- The running zone and its end time are stored, so a restart
+-- or .reload ale continues it.
+--
+-- Commands:
+--   .bloodzone            status (every player)
+--   .bloodzone next       GM: end the current zone now, start the next
+--   .bloodzone set <id>   GM: start the zone with that zone id now
+--
+-- Database: acore_scripts (bloodzone_zones, bloodzone_state,
+--           bloodzone_messages); acore_world game_event 200+
+-- Depends on: utilities/chat_utils.lua, pvp/pvp_xp.lua,
+--             pvp/pvp_tracker.lua
+-- =========================================================
+
+local ChatUtils = require("chat_utils")
+local PvpXp = require("pvp_xp")
+local PvpTracker = require("pvp_tracker")
+
+-- AIO is optional: with it, players who have the AIO_Client
+-- addon also get the Blood Zone frame (addons/bloodzone_ui.lua).
+local AIO = nil
+do
+    local ok, mod = pcall(require, "AIO")
+    if ok and type(mod) == "table" then
+        AIO = mod
+    end
+end
+
+local CONFIG = {
+    ENABLED = true,
+    REALM_ID = 1,
+
+    DURATION_MINUTES = 120,
+    XP_MULTIPLIER = 2,
+    WEATHER_REFRESH_MINUTES = 5,
+
+    -- Minutes left at which "remaining" is announced.
+    REMAINING_AT = { 30, 10 },
+
+    ANNOUNCE_COLOR = "|cffff4040",
+
+    -- Messages on entering / leaving the zone ({zone}, {minutes}).
+    -- Colour codes work: |cffRRGGBB ... |r
+    -- "\n" starts a new line.
+    ENTER_TEXT = "Blood Zone: {zone}\n{minutes} minutes left\nDouble experience and honor",
+    LEAVE_TEXT = "You leave the Blood Zone",
+
+    -- How those messages are shown:
+    --   "boss"   = big orange text in the middle of the screen
+    --              (the client's boss-emote frame) + a chat line
+    --              from MESSAGE_SENDER
+    --   "center" = the smaller yellow centre text (area message)
+    MESSAGE_STYLE = "boss",
+    MESSAGE_SENDER = "The Chaos Herald",
+
+    -- Colour of those messages (|cffRRGGBB). Overrides the
+    -- frame's own gold. "" = keep the game's colour.
+    MESSAGE_COLOR = "|cffa335ee",
+
+    -- Buff shown to players inside the Blood Zone: its timer is
+    -- the time left, its stack number the player's counted
+    -- kills there. 61127 "Reported Kills" (tooltip: "Kills
+    -- reported during this sortie.") is a dummy aura with no
+    -- effect, stacks to 99, shown as a buff. 0 = no buff.
+    BUFF_SPELL = 61127,
+
+    -- Who may use ".bloodzone next" and ".bloodzone set"
+    -- (account security level: 1 moderator, 2 GM, 3 admin).
+    -- The status command is open to everyone.
+    GM_MIN_RANK = 2,
+
+    ZONE_TABLE = "acore_scripts.bloodzone_zones",
+    STATE_TABLE = "acore_scripts.bloodzone_state",
+    MESSAGE_TABLE = "acore_scripts.bloodzone_messages",
+}
+
+-- ALE event IDs (modules/mod-ale/src/LuaEngine/Hooks.h)
+local PLAYER_EVENT_ON_LOGOUT      = 4
+local PLAYER_EVENT_ON_UPDATE_ZONE = 27
+local PLAYER_EVENT_ON_COMMAND     = 42
+local PLAYER_EVENT_ON_RESURRECT   = 36
+
+local TICK_MS = 60000
+
+-- ---------------------------------------------------------
+-- Cached data
+-- ---------------------------------------------------------
+
+local zones = {}            -- zoneId -> row
+local zoneOrder = {}        -- list of zone ids (stable order)
+local messages = { start = {}, remaining = {}, ["end"] = {} }
+
+local current = nil         -- row of the running zone
+local endsAt = 0            -- unix time
+local announced = {}        -- minutes-left values already announced
+local ticks = 0
+
+-- Last known zone per online player (guidLow -> zoneId), to
+-- tell entering the Blood Zone from moving inside it.
+local playerZone = {}
+
+-- Counted kills per player in the running Blood Zone
+-- (guidLow -> count). Reset when a new zone starts; kept when
+-- a player leaves and comes back.
+local zoneKills = {}
+local zoneKillNames = {}    -- guidLow -> character name (for the top killer)
+
+-- ---------------------------------------------------------
+-- Loading
+-- ---------------------------------------------------------
+
+local function LoadZones()
+
+    zones, zoneOrder = {}, {}
+
+    local result = WorldDBQuery(string.format([[
+        SELECT zone_id, name, map_id, game_event_id, weather_type, weather_grade, weight
+        FROM %s WHERE enabled = 1 ORDER BY zone_id
+    ]], CONFIG.ZONE_TABLE))
+
+    if result then
+        repeat
+            local row = {
+                zoneId = result:GetUInt32(0),
+                name = result:GetString(1),
+                mapId = result:GetUInt32(2),
+                eventId = result:GetUInt32(3),
+                weatherType = result:GetUInt32(4),
+                weatherGrade = result:GetFloat(5),
+                weight = result:GetUInt32(6),
+            }
+            zones[row.zoneId] = row
+            table.insert(zoneOrder, row.zoneId)
+        until not result:NextRow()
+    end
+end
+
+local function LoadMessages()
+
+    local result = WorldDBQuery(string.format(
+        "SELECT type, message FROM %s WHERE enabled = 1", CONFIG.MESSAGE_TABLE))
+
+    if result then
+        repeat
+            local list = messages[result:GetString(0)]
+            if list then
+                table.insert(list, result:GetString(1))
+            end
+        until not result:NextRow()
+    end
+end
+
+-- Returns zoneId, endsAt of the stored zone, or nil.
+local function LoadState()
+
+    local result = WorldDBQuery(string.format(
+        "SELECT zone_id, ends_at FROM %s WHERE realm_id = %u",
+        CONFIG.STATE_TABLE, CONFIG.REALM_ID))
+
+    if not result then
+        return nil
+    end
+
+    return result:GetUInt32(0), result:GetUInt32(1)
+end
+
+local function SaveState()
+    WorldDBExecute(string.format([[
+        INSERT INTO %s (realm_id, zone_id, ends_at) VALUES (%u, %u, %u) AS new
+        ON DUPLICATE KEY UPDATE zone_id = new.zone_id, ends_at = new.ends_at
+    ]], CONFIG.STATE_TABLE, CONFIG.REALM_ID, current.zoneId, endsAt))
+end
+
+-- ---------------------------------------------------------
+-- Helpers
+-- ---------------------------------------------------------
+
+local function MinutesLeft()
+    return math.max(0, math.ceil((endsAt - os.time()) / 60))
+end
+
+local function Announce(msgType, zone, minutes)
+
+    local list = messages[msgType]
+    if #list == 0 then
+        return
+    end
+
+    local text = ChatUtils.FillPlaceholders(list[math.random(#list)], {
+        zone = zone.name,
+        minutes = minutes,
+    })
+
+    ChatUtils.SendToAll(CONFIG.ANNOUNCE_COLOR .. text .. "|r")
+end
+
+local function ApplyWeather(zone)
+    local map = GetMapById(zone.mapId)
+    if map then
+        map:SetWeather(zone.zoneId, zone.weatherType, zone.weatherGrade)
+    end
+end
+
+local function ClearWeather(zone)
+    local map = GetMapById(zone.mapId)
+    if map then
+        map:SetWeather(zone.zoneId, 0, 0)
+    end
+end
+
+-- One entering/leaving message, in the configured style and
+-- colour.
+local function SendZoneMessage(player, text)
+    -- Colour each line on its own, so the colour survives the
+    -- line breaks.
+    if CONFIG.MESSAGE_COLOR ~= "" then
+        text = CONFIG.MESSAGE_COLOR .. text:gsub("\n", "|r\n" .. CONFIG.MESSAGE_COLOR) .. "|r"
+    end
+
+    if CONFIG.MESSAGE_STYLE == "boss" then
+        ChatUtils.BossWhisper(player, CONFIG.MESSAGE_SENDER, text)
+    else
+        player:SendAreaTriggerMessage(text)
+    end
+end
+
+-- The "you are in the Blood Zone" message.
+local function SendEnterMessage(player)
+    SendZoneMessage(player, ChatUtils.FillPlaceholders(CONFIG.ENTER_TEXT, {
+        zone = current.name,
+        minutes = MinutesLeft(),
+    }))
+end
+
+-- ---------------------------------------------------------
+-- The AIO frame (only if AIO is installed)
+-- ---------------------------------------------------------
+
+-- Highest kill count in the running zone: name, kills (or nil, 0).
+local function TopKiller()
+    local bestGuid, best = nil, 0
+    for guid, kills in pairs(zoneKills) do
+        if kills > best then
+            bestGuid, best = guid, kills
+        end
+    end
+    if not bestGuid then
+        return nil, 0
+    end
+    return zoneKillNames[bestGuid], best
+end
+
+-- What one player's frame should show.
+local function UiState(player)
+
+    if not current then
+        return { zone = false }
+    end
+
+    local topName, topKills = TopKiller()
+
+    return {
+        zone = current.name,
+        left = math.max(0, endsAt - os.time()),
+        inZone = player:GetZoneId() == current.zoneId,
+        kills = zoneKills[player:GetGUIDLow()] or 0,
+        top = topName,
+        topKills = topKills,
+        bonusText = string.format("x%s experience and honor", tostring(CONFIG.XP_MULTIPLIER)),
+    }
+end
+
+local function PushUi(player)
+    if AIO and player and player:IsInWorld() then
+        AIO.Handle(player, "BloodZoneUI", "Update", UiState(player))
+    end
+end
+
+local function PushUiAll()
+    if not AIO then
+        return
+    end
+    for _, player in ipairs(GetPlayersInWorld() or {}) do
+        PushUi(player)
+    end
+end
+
+-- ---------------------------------------------------------
+-- The Blood Zone buff (timer + kill count)
+-- ---------------------------------------------------------
+
+local function ApplyBuff(player)
+
+    if CONFIG.BUFF_SPELL == 0 or not current or not player:IsInWorld() then
+        return
+    end
+
+    if player:GetZoneId() ~= current.zoneId then
+        return
+    end
+
+    local aura = player:GetAura(CONFIG.BUFF_SPELL) or player:AddAura(CONFIG.BUFF_SPELL, player)
+    if not aura then
+        return
+    end
+
+    local ms = math.max(1, endsAt - os.time()) * 1000
+    aura:SetMaxDuration(ms)
+    aura:SetDuration(ms)
+
+    -- The client shows the number only from 2 up.
+    local kills = zoneKills[player:GetGUIDLow()] or 0
+    aura:SetStackAmount(math.max(1, math.min(kills, 99)))
+end
+
+local function RemoveBuff(player)
+    if CONFIG.BUFF_SPELL ~= 0 and player:HasAura(CONFIG.BUFF_SPELL) then
+        player:RemoveAura(CONFIG.BUFF_SPELL)
+    end
+end
+
+-- Players already standing in a zone when it becomes the
+-- Blood Zone get the message and the buff too.
+local function SendEnterMessageToZone(zone)
+    for _, player in ipairs(GetPlayersInWorld() or {}) do
+        if player:IsInWorld() and player:GetZoneId() == zone.zoneId then
+            SendEnterMessage(player)
+            ApplyBuff(player)
+        end
+    end
+end
+
+local function RemoveBuffFromAll()
+    for _, player in ipairs(GetPlayersInWorld() or {}) do
+        if player:IsInWorld() then
+            RemoveBuff(player)
+        end
+    end
+end
+
+-- Weighted random pick, skipping excludeId if possible.
+local function PickNext(excludeId)
+
+    local total, pool = 0, {}
+    for _, id in ipairs(zoneOrder) do
+        local z = zones[id]
+        if z.weight > 0 and (id ~= excludeId or #zoneOrder == 1) then
+            total = total + z.weight
+            table.insert(pool, z)
+        end
+    end
+
+    if total == 0 then
+        return nil
+    end
+
+    local roll = math.random(total)
+    for _, z in ipairs(pool) do
+        roll = roll - z.weight
+        if roll <= 0 then
+            return z
+        end
+    end
+
+    return pool[#pool]
+end
+
+-- ---------------------------------------------------------
+-- Starting and ending a zone
+-- ---------------------------------------------------------
+
+local function Activate(zone)
+
+    -- Starting an event that is already active would spawn its
+    -- decorations twice.
+    if not IsGameEventActive(zone.eventId) then
+        StartGameEvent(zone.eventId, true)
+    end
+
+    PvpXp.SetZoneMultiplier(zone.zoneId, CONFIG.XP_MULTIPLIER)
+    ApplyWeather(zone)
+end
+
+local function Deactivate(zone)
+
+    if IsGameEventActive(zone.eventId) then
+        StopGameEvent(zone.eventId, true)
+    end
+
+    PvpXp.ClearZoneMultiplier(zone.zoneId)
+    ClearWeather(zone)
+end
+
+-- End the current zone (if any) and start `zone` (or a random one).
+local function StartZone(zone)
+
+    if current then
+        Deactivate(current)
+        Announce("end", current, 0)
+        RemoveBuffFromAll()
+    end
+
+    zoneKills = {}
+    zoneKillNames = {}
+
+    zone = zone or PickNext(current and current.zoneId)
+
+    if not zone then
+        current = nil
+        PrintError("[BloodZone] No enabled zones in " .. CONFIG.ZONE_TABLE .. ".")
+        PushUiAll()
+        return
+    end
+
+    current = zone
+    endsAt = os.time() + CONFIG.DURATION_MINUTES * 60
+    announced = {}
+    ticks = 0
+
+    SaveState()
+    Activate(current)
+    Announce("start", current, CONFIG.DURATION_MINUTES)
+    SendEnterMessageToZone(current)
+    PushUiAll()
+
+    PrintInfo(string.format("[BloodZone] %s (zone %u) is the Blood Zone until %s.",
+        current.name, current.zoneId, os.date("%Y-%m-%d %H:%M", endsAt)))
+end
+
+-- ---------------------------------------------------------
+-- Once a minute
+-- ---------------------------------------------------------
+
+local function Tick(eventId, delay, repeats)
+
+    if not current then
+        StartZone(nil)
+        return
+    end
+
+    local left = MinutesLeft()
+
+    if left <= 0 then
+        StartZone(nil)
+        return
+    end
+
+    for _, at in ipairs(CONFIG.REMAINING_AT) do
+        if left == at and not announced[at] then
+            announced[at] = true
+            Announce("remaining", current, left)
+        end
+    end
+
+    ticks = ticks + 1
+    if ticks % CONFIG.WEATHER_REFRESH_MINUTES == 0 then
+        ApplyWeather(current)
+    end
+
+    -- Safety net: anyone in the zone without the buff (died,
+    -- removed it, logged in) gets it back.
+    if CONFIG.BUFF_SPELL ~= 0 then
+        for _, player in ipairs(GetPlayersInWorld() or {}) do
+            if player:IsInWorld() and player:GetZoneId() == current.zoneId
+                and not player:HasAura(CONFIG.BUFF_SPELL) then
+                ApplyBuff(player)
+            end
+        end
+    end
+end
+
+-- ---------------------------------------------------------
+-- Player events
+-- ---------------------------------------------------------
+
+-- Fires on every zone change, and at login.
+local function OnUpdateZone(event, player, newZone, newArea)
+
+    if not player then
+        return
+    end
+
+    local guid = player:GetGUIDLow()
+    local oldZone = playerZone[guid]
+    playerZone[guid] = newZone
+
+    if not current or oldZone == newZone then
+        return
+    end
+
+    if newZone == current.zoneId then
+        SendEnterMessage(player)
+        ApplyBuff(player)
+        PushUi(player)
+    elseif oldZone == current.zoneId then
+        SendZoneMessage(player, CONFIG.LEAVE_TEXT)
+        RemoveBuff(player)
+        PushUi(player)
+    end
+end
+
+-- The buff doesn't survive death: give it back on resurrection.
+local function OnResurrect(event, player)
+    if player then
+        ApplyBuff(player)
+    end
+end
+
+-- Count counted kills made inside the Blood Zone (pvp_tracker
+-- calls this after every counted kill) and update the number.
+local function OnCountedKill(info)
+
+    if not current or info.victim:GetZoneId() ~= current.zoneId then
+        return
+    end
+
+    local guid = info.killer:GetGUIDLow()
+    local oldTop, oldTopKills = TopKiller()
+
+    zoneKills[guid] = (zoneKills[guid] or 0) + 1
+    zoneKillNames[guid] = info.killer:GetName()
+    ApplyBuff(info.killer)
+
+    -- Everyone's frame shows the top killer: update all frames
+    -- only when that changed, otherwise just the killer's.
+    local newTop, newTopKills = TopKiller()
+    if newTop ~= oldTop or newTopKills ~= oldTopKills then
+        PushUiAll()
+    else
+        PushUi(info.killer)
+    end
+end
+
+local function OnLogout(event, player)
+    if player then
+        playerZone[player:GetGUIDLow()] = nil
+    end
+end
+
+-- .bloodzone [next | set <zoneId>]
+local function OnCommand(event, player, command, chatHandler)
+
+    local args = {}
+    for word in tostring(command):gmatch("%S+") do
+        table.insert(args, word:lower())
+    end
+
+    if args[1] ~= "bloodzone" then
+        return
+    end
+
+    local function Reply(text)
+        if player then
+            player:SendBroadcastMessage(text)
+        else
+            PrintInfo(text)
+        end
+    end
+
+    -- player is nil when the command comes from the console.
+    local isGM = (player == nil) or player:GetGMRank() >= CONFIG.GM_MIN_RANK
+
+    if args[2] == "next" or args[2] == "set" then
+        if not isGM then
+            Reply("[BloodZone] Only game masters can change the Blood Zone.")
+            return false
+        end
+
+        if args[2] == "next" then
+            StartZone(nil)
+        else
+            local id = tonumber(args[3])
+            if not id or not zones[id] then
+                Reply("[BloodZone] Unknown or disabled zone id. Enabled: " .. table.concat(zoneOrder, ", "))
+                return false
+            end
+            StartZone(zones[id])
+        end
+    end
+
+    if current then
+        local text = string.format("[BloodZone] %s, %d minutes left. Double experience and honor for kills there.",
+            current.name, MinutesLeft())
+        if isGM then
+            text = text .. string.format(" (zone %u, event %u active: %s)",
+                current.zoneId, current.eventId, tostring(IsGameEventActive(current.eventId)))
+        end
+        Reply(text)
+    else
+        Reply("[BloodZone] No Blood Zone is running.")
+    end
+
+    return false
+end
+
+-- ---------------------------------------------------------
+-- Script load
+-- ---------------------------------------------------------
+
+if CONFIG.ENABLED then
+
+    math.randomseed(os.time())
+    LoadZones()
+    LoadMessages()
+
+    -- Stop Blood Zone events left over from before (e.g. a zone
+    -- that was disabled meanwhile).
+    local storedId, storedEnd = LoadState()
+    for _, id in ipairs(zoneOrder) do
+        local z = zones[id]
+        if id ~= storedId and IsGameEventActive(z.eventId) then
+            StopGameEvent(z.eventId, true)
+        end
+    end
+
+    -- Continue the stored zone if it is still running and still
+    -- enabled; otherwise start a new one.
+    if storedId and zones[storedId] and storedEnd and storedEnd > os.time() then
+        current = zones[storedId]
+        endsAt = storedEnd
+        Activate(current)
+        PrintInfo(string.format("[BloodZone] Continuing %s, %d minutes left.", current.name, MinutesLeft()))
+    else
+        StartZone(nil)
+    end
+
+    -- Players already online (after .reload ale): remember where
+    -- they are, so leaving or entering is detected correctly.
+    for _, player in ipairs(GetPlayersInWorld() or {}) do
+        playerZone[player:GetGUIDLow()] = player:GetZoneId()
+        ApplyBuff(player)
+    end
+
+    CreateLuaEvent(Tick, TICK_MS, 0)
+
+    RegisterPlayerEvent(PLAYER_EVENT_ON_LOGOUT, OnLogout)
+    RegisterPlayerEvent(PLAYER_EVENT_ON_UPDATE_ZONE, OnUpdateZone)
+    RegisterPlayerEvent(PLAYER_EVENT_ON_COMMAND, OnCommand)
+    RegisterPlayerEvent(PLAYER_EVENT_ON_RESURRECT, OnResurrect)
+    PvpTracker.OnCountedKill(OnCountedKill)
+
+    if AIO then
+        -- The frame's first state travels with the addon code
+        -- at login.
+        AIO.AddOnInit(function(msg, player)
+            if player then
+                msg:Add("BloodZoneUI", "Update", UiState(player))
+            end
+            return msg
+        end)
+
+        -- After .reload ale: players already online get the state.
+        PushUiAll()
+    end
+
+    PrintInfo(string.format("[BloodZone] Loaded: %d zones.", #zoneOrder))
+end

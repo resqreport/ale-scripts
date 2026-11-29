@@ -12,6 +12,7 @@ compiled in.
 |---|---|---|---|
 | **Chaos Welcome** | A real (offline) character whispers each player a dark, battle-focused greeting shortly after login. Faction-specific messages, placeholders, no repeats, relog cooldown. | v1.0.0, ready to deploy | [`welcome/README.md`](welcome/README.md) |
 | **PvP Kill Tracker** | Records open-world player kills with farm protection and level-gap rules: kills, deaths, streaks. **XP from PvP** (honor at the cap), herald whispers and server-wide announcements for streaks, a leaderboard view for a website. | v1.2.0, ready to deploy | [`pvp/README.md`](pvp/README.md) |
+| **Blood Zone** | One open-world zone at a time is the hot zone for 2 hours: double XP/honor for kills, its own decorations (game event) and weather, announcements, a buff with timer and kill count. With AIO: a frame and a minimap button. Survives restarts. | v1.3.0, ready to deploy | [`bloodzone/README.md`](bloodzone/README.md) |
 | **mod-talent-cap** (C++ module) | Caps talent points (default 71) for realms above level 80, on every path including dual-spec switches. | v1.0.0 | [`modules/mod-talent-cap/README.md`](modules/mod-talent-cap/README.md) |
 | **chat_utils** (shared) | Whispers from a real character or a made-up name, server-wide lines, placeholders, zone names. | v1.1.0 | [`utilities/README.md`](utilities/README.md) |
 
@@ -25,6 +26,9 @@ lua_scripts/            ← this repository = your worldserver's ALE.ScriptPath 
 ├── utilities/          ← shared helpers, used by several systems
 │   ├── chat_utils.lua
 │   └── README.md
+├── bloodzone/          ← rotating Blood Zone (Lua + SQL for acore_world and acore_scripts)
+├── addons/             ← our AIO addons (client UI sent by the server; needs aio/)
+├── aio/                ← AIO by Rochet2 (third-party, GPL-2.0, locally patched)
 ├── modules/            ← AzerothCore C++ modules (need a core rebuild; ALE ignores them)
 │   └── mod-talent-cap/
 ├── progression/sql/    ← one-time core data (e.g. level 81–90 tables)
@@ -71,6 +75,17 @@ Each module's README covers its config file and options.
 One-time SQL for the core databases, e.g. `level_cap_90.sql` adds the level 81–90 rows needed for
 `MaxPlayerLevel = 90`. Each file explains what it changes and includes undo statements.
 
+## AIO (optional, for custom UI)
+
+`aio/` is **AIO by Rochet2** (https://github.com/Rochet2/AIO, commit `087e279`). It's third-party, under
+**GPL-2.0** (see `aio/LICENSE`), with one local security patch documented in `aio/PATCHES.md`. It lets the server send
+UI addons to players. Our addons are in `addons/`.
+
+- **Players** install the `AIO_Client` addon once (from the AIO repository) into `Interface/AddOns/`. Never put it in
+  `lua_scripts/`: its `AIO.lua` would clash by name with the server's.
+- **Everything works without AIO.** The scripts load it with `pcall(require, "AIO")`, and players without the client
+  addon still get the in-game messages and buffs.
+
 ## Rules for scripts in this repository
 
 These keep the systems working together in one `lua_scripts` tree:
@@ -89,4 +104,4 @@ These keep the systems working together in one `lua_scripts` tree:
 
 ## Licence
 
-[MIT](LICENSE)
+[MIT](LICENSE), except `aio/`, which keeps its own GPL-2.0 licence.
