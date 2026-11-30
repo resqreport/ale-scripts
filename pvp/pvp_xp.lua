@@ -93,22 +93,89 @@ end
 -- such as the Blood Zone. 1.0 when not set.
 -- ---------------------------------------------------------
 
-local zoneMultipliers = {}
+local zoneMultipliers = {}     -- zoneId -> { factor, label, zoneName, endsAt }
+local multiplierListeners = {}
 
-function PvpXp.SetZoneMultiplier(zoneId, factor)
+local function NotifyMultiplierChanged()
+    for _, listener in ipairs(multiplierListeners) do
+        local ok, err = pcall(listener)
+        if not ok then
+            PrintError("[PvpXp] multiplier listener failed: " .. tostring(err))
+        end
+    end
+end
+
+-- label (optional) names the source for UIs, e.g. "Blood Zone".
+-- zoneName and endsAt (os.time(), optional) let UIs show players
+-- where the bonus is and how long it lasts.
+function PvpXp.SetZoneMultiplier(zoneId, factor, label, zoneName, endsAt)
     if type(zoneId) == "number" and type(factor) == "number" and factor >= 0 then
-        zoneMultipliers[zoneId] = factor
+        zoneMultipliers[zoneId] = {
+            factor = factor,
+            label = label,
+            zoneName = zoneName,
+            endsAt = tonumber(endsAt),
+        }
+        NotifyMultiplierChanged()
     end
 end
 
 function PvpXp.ClearZoneMultiplier(zoneId)
-    zoneMultipliers[zoneId] = nil
+    if zoneMultipliers[zoneId] then
+        zoneMultipliers[zoneId] = nil
+        NotifyMultiplierChanged()
+    end
+end
+
+-- Run a function whenever a zone multiplier is set or cleared.
+function PvpXp.OnZoneMultiplierChanged(listener)
+    if type(listener) == "function" then
+        table.insert(multiplierListeners, listener)
+    end
+end
+
+-- All zone multipliers in effect (copies), sorted by zoneId:
+--   { { zoneId, factor, label, zoneName, endsAt }, ... }
+function PvpXp.GetZoneMultipliers()
+    local list = {}
+    for zoneId, m in pairs(zoneMultipliers) do
+        table.insert(list, {
+            zoneId = zoneId, factor = m.factor, label = m.label,
+            zoneName = m.zoneName, endsAt = m.endsAt,
+        })
+    end
+    table.sort(list, function(a, b) return a.zoneId < b.zoneId end)
+    return list
+end
+
+-- factor, label for a zone (1, nil when none).
+function PvpXp.GetZoneMultiplier(zoneId)
+    local m = zoneMultipliers[zoneId]
+    if m then
+        return m.factor, m.label
+    end
+    return 1, nil
 end
 
 -- ---------------------------------------------------------
 -- The combined factor for a kill (1.0 = an equal-level kill
 -- with no bonuses).
 -- ---------------------------------------------------------
+
+-- The combined factor: the one formula used both for real
+-- kills and for UI previews.
+local function Factor(xpPercent, priorStreak, endedStreak, zoneId)
+
+    local streakBonus = math.min(priorStreak * CONFIG.STREAK_BONUS_PER_KILL, CONFIG.STREAK_BONUS_MAX)
+    local endedBonus = math.min(endedStreak * CONFIG.ENDED_BONUS_PER_KILL, CONFIG.ENDED_BONUS_MAX)
+    local zoneFactor = PvpXp.GetZoneMultiplier(zoneId)
+
+    return (xpPercent / 100)
+        * (1 + streakBonus / 100)
+        * (1 + endedBonus / 100)
+        * zoneFactor,
+        streakBonus, endedBonus, zoneFactor
+end
 
 local function KillFactor(info)
 
@@ -119,14 +186,7 @@ local function KillFactor(info)
         priorStreak = priorStreak - 1
     end
 
-    local streakBonus = math.min(priorStreak * CONFIG.STREAK_BONUS_PER_KILL, CONFIG.STREAK_BONUS_MAX)
-    local endedBonus = math.min(info.endedStreak * CONFIG.ENDED_BONUS_PER_KILL, CONFIG.ENDED_BONUS_MAX)
-    local zoneFactor = zoneMultipliers[info.victim:GetZoneId()] or 1
-
-    return (info.xpPercent / 100)
-        * (1 + streakBonus / 100)
-        * (1 + endedBonus / 100)
-        * zoneFactor
+    return (Factor(info.xpPercent, priorStreak, info.endedStreak, info.victim:GetZoneId()))
 end
 
 -- ---------------------------------------------------------
@@ -183,6 +243,57 @@ local function OnCountedKill(info)
             GiveHonor(killer, victim, honor)
         end
     end
+end
+
+-- ---------------------------------------------------------
+-- Preview for UIs: what the player's NEXT kill on an
+-- equal-level victim (with no streak) would give, here and
+-- now. Read-only: uses GetRestBonus() (GetXPRestBonus would
+-- consume rested XP).
+--   { atCap, xp, rested, honor, streakBonus, zoneFactor,
+--     zoneLabel, basePercent, levelPercent }
+-- ---------------------------------------------------------
+
+function PvpXp.Preview(player)
+
+    local stats = PvpTracker.GetStats(player)
+    local zoneId = player:GetZoneId()
+    local factor, streakBonus, _, zoneFactor = Factor(100, stats.streak, 0, zoneId)
+    local _, zoneLabel = PvpXp.GetZoneMultiplier(zoneId)
+
+    local level = player:GetLevel()
+    local needed = xpForLevel[level]
+    local preview = {
+        atCap = not (level < CONFIG.MAX_LEVEL and needed),
+        streakBonus = streakBonus,
+        streakBonusPerKill = CONFIG.STREAK_BONUS_PER_KILL,
+        streakBonusMax = CONFIG.STREAK_BONUS_MAX,
+        endedBonusPerKill = CONFIG.ENDED_BONUS_PER_KILL,
+        endedBonusMax = CONFIG.ENDED_BONUS_MAX,
+        zoneFactor = zoneFactor,
+        zoneLabel = zoneLabel,
+        basePercent = CONFIG.BASE_PERCENT,
+        xp = 0, rested = 0, restPool = 0, honor = 0, levelPercent = 0,
+        base = 0,                 -- XP or honor before any bonus
+        factor = factor,
+    }
+
+    if not CONFIG.ENABLED then
+        return preview
+    end
+
+    if preview.atCap then
+        preview.base = CONFIG.HONOR_BASE
+        preview.honor = math.floor(CONFIG.HONOR_BASE * factor)
+    else
+        preview.base = math.floor(needed * CONFIG.BASE_PERCENT / 100)
+        preview.xp = math.floor(needed * CONFIG.BASE_PERCENT / 100 * factor)
+        preview.restPool = math.floor(player:GetRestBonus())
+        preview.rested = math.min(preview.restPool, preview.xp)
+        preview.levelPercent = (preview.xp + preview.rested) * 100 / needed
+    end
+
+    return preview
 end
 
 LoadXpTable()

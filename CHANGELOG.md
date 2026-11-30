@@ -1,5 +1,50 @@
 # Changelog
 
+## v1.4.0 (2026-11-30)
+
+### Book of Grudges: one window for everything (AIO, `addons/`), new
+- `_chaos_ui_main.lua`: a rebuild of the 3.3.5a Achievements window from Blizzard's own layout and artwork (wood
+  frame, metal borders, header plaque with your kills on the shield, a category list that folds open, bottom tabs
+  **Bloodshed** / **Hall of Grudges**). Systems add themselves as sections (`ChaosUI.AddSection`). One minimap button,
+  a movable **Chaos bar** with a shortcut per section, closed at every login, Escape closes it.
+- Every page is built from **picture cards** (`ChaosUI.Card`): a talent painting or the zone's own map as banner, an
+  icon in the achievement icon frame, buttons. Icons only from the client's `SpellIcon.dbc`.
+- **Call to Arms** (`chaos_suggested_ui.lua`): like retail's Suggested Content, the most important things to do right
+  now as cards (Blood Zone, a player to hunt, your streak, rested XP), ordered by priority, red edge when urgent.
+- **The Killing Field** (Blood Zone): Battlefield, Body Count (a podium), Spoils of War (a loot table with
+  quest-reward slots, `ChaosUI.RewardButton`).
+- **Rampage** (killstreak): Rampage, Blessings of Carnage (every bonus active or not, with details, and the total),
+  Blood Money (how the next kill is worked out, victim-level table); **Your Record** on the Hall of Grudges tab.
+- **World map:** the Blood Zone at every map level: the planet and continent glow on the cosmic and world maps, the
+  zone's own outline glows on the continent, a red wash and title on the zone map, a notice on other maps. Labels
+  show the timer; clicking zooms one level closer.
+- `levelcap_ui.lua`: the XP bar stays visible above level 80 (the client hard-codes 80 as the cap).
+
+### Blood Zone rewards, new
+- When a zone ends: the top 3 (ties go to whoever was first) and everyone else with 3+ kills are rewarded. Gold and
+  items by mail from the faction herald; honor directly, or at the next login. The top 3 are announced.
+
+### Blood Zone portal (`bloodzone/bloodzone_portal.lua`), new
+- "Open a portal" (10 gold, 5 minute cooldown, 5 second channel with a cast bar): a portal opens in front of the
+  player for 60 seconds; only its owner can use it; it leads to the current Blood Zone, at their faction's graveyard
+  there, else a neutral one. Refusals show as red on-screen errors. Every step is logged.
+
+### Fixes
+- Blood Zone: the buff is removed at login and on `.reload ale` when the player isn't in the zone (auras are saved at
+  logout, so a zone that moved left a stale buff).
+- The portal button no longer stays on "Rift is open" after using it (the state is sent before the teleport).
+
+### Database
+- `acore_scripts`: new `bloodzone_rewards`, `bloodzone_standings`, `bloodzone_reward_log`,
+  `bloodzone_pending_honor`, `bloodzone_arrivals`; `bloodzone_zones` gains `map_art`, `map_x`, `map_y`, `icon`.
+  Updates `bloodzone/sql/updates/2026_11_30_01` to `_05`, all safe to re-run.
+- `acore_world`: `bloodzone/sql/bloodzone_portal_world.sql` (gameobject_template 900100, restart needed).
+
+### API
+- `bloodzone.lua` returns `BloodZone.GetCurrent()`. `PvpTracker.OnStatsChanged`, `GetMilestones`, `GetGapRange`;
+  `PvpXp.Preview` (with `factor`, `base`, `restPool`), `GetZoneMultiplier(s)`, `OnZoneMultiplierChanged`;
+  `SetZoneMultiplier(zoneId, factor, label, zoneName, endsAt)`; `ChatUtils.GetHeraldForTeam`.
+
 ## v1.3.0 (2026-11-29)
 
 ### AIO (`aio/`, `addons/`), new

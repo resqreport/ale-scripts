@@ -81,6 +81,7 @@ local function LoadHeralds()
             if result then
                 heraldCache[teamId] = {
                     guid = GetPlayerGUID(result:GetUInt32(0)),
+                    guidLow = result:GetUInt32(0),
                     name = result:GetString(1),
                 }
                 PrintInfo(string.format(
@@ -115,6 +116,12 @@ function ChatUtils.GetHerald(player)
     end
 
     return heraldCache[player:GetTeam()]
+end
+
+-- Herald for a faction (TeamId 0/1), for players who may be
+-- offline (e.g. mail): { guid, guidLow, name } or nil.
+function ChatUtils.GetHeraldForTeam(teamId)
+    return heraldCache[teamId]
 end
 
 -- ---------------------------------------------------------

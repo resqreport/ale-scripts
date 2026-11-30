@@ -66,6 +66,7 @@ lua_scripts/
 └── pvp/
     ├── pvp_tracker.lua           ← kill tracking, rules, announcements, API
     ├── pvp_xp.lua                ← XP / honor from counted kills (optional)
+    ├── pvp_ui.lua                ← sends the Killstreak window its data (needs AIO; optional)
     ├── README.md                 ← this file
     └── sql/
         ├── pvp_install.sql       ← fresh install: tables, view, level-gap rules, 26 announcement texts
@@ -388,13 +389,47 @@ local rule = PvpTracker.GetGapRule(3)   -- { xpPercent = 25, countsKill = true, 
 
 Listeners run in a protected call: an error in one is printed and doesn't stop the tracker or other listeners.
 
-`pvp_xp.lua` also has a small API, for bonus-zone scripts:
+More tracker API (used by `pvp_ui.lua`):
+
+```lua
+PvpTracker.OnStatsChanged(function(player) end)   -- after any kills/deaths/streak change
+PvpTracker.GetMilestones()                          -- { whisperAt, worldAt, endedMin, enabled }
+```
+
+`pvp_xp.lua` also has a small API, for bonus-zone scripts and UIs:
 
 ```lua
 local PvpXp = require("pvp_xp")
-PvpXp.SetZoneMultiplier(331, 2.0)   -- double XP/honor for kills in Ashenvale
+PvpXp.SetZoneMultiplier(331, 2.0, "Blood Zone")   -- double XP/honor in Ashenvale; the label names the source in UIs
 PvpXp.ClearZoneMultiplier(331)
+PvpXp.GetZoneMultiplier(331)                      -- factor, label
+PvpXp.OnZoneMultiplierChanged(function() end)
+PvpXp.Preview(player)   -- what the next equal-level kill would give right now:
+                        -- { atCap, xp, rested, honor, levelPercent, streakBonus, zoneFactor, zoneLabel, ... }
 ```
+
+`Preview` uses the same formula as real kills. It reads the rested pool with `GetRestBonus()`, because
+`GetXPRestBonus()` would *consume* rested XP.
+
+## Rampage in the Book of Grudges (AIO, optional)
+
+`pvp_ui.lua` (server side) and `addons/killstreak_ui.lua` (client side) fill the **Rampage** section of the Book of
+Grudges window (`addons/_chaos_ui_main.lua`) and **Your Record** on its Hall of Grudges tab:
+- **Rampage:** the streak and best, a progress bar to the next milestone and what it does, and what the next
+  equal-level victim is worth (XP or honor, rested included);
+- **Blessings of Carnage:** every bonus, active or not, with details: the streak bonus, zone bonuses (Blood Zone:
+  where and how long), rested XP (the pool left), and "Ending a streak" with the biggest streak online you could end
+  and where; plus the combined multiplier;
+- **Blood Money:** how the next kill is worked out (base, each factor, rested, total) and the victim-level table
+  from `pvp_level_gap`;
+- **Your Record:** best streak, kills, deaths, kills per death. The kills also show on the window's header shield.
+
+Updates are sent at login, on every stats change, after XP or honor is given (to everyone, because of the "biggest
+streak online" card), on level-up, on zone change, and when a zone multiplier changes. Without AIO, `pvp_ui.lua` does
+nothing.
+
+`addons/levelcap_ui.lua` raises the client's hard-coded level cap (80) to ours, so the **XP bar stays visible above
+level 80**.
 
 ---
 

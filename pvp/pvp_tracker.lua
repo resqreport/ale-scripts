@@ -156,6 +156,18 @@ end
 -- written (no read-modify-write in SQL).
 -- ---------------------------------------------------------
 
+-- Listeners for "this player's stats changed" (UI updates).
+local statsListeners = {}
+
+local function NotifyStatsChanged(player)
+    for _, listener in ipairs(statsListeners) do
+        local ok, err = pcall(listener, player)
+        if not ok then
+            PrintError("[PvpTracker] stats listener failed: " .. tostring(err))
+        end
+    end
+end
+
 local function SaveStats(player, entry, stamp)
 
     local killStamp = (stamp == "kill") and "NOW()" or "NULL"
@@ -186,6 +198,8 @@ local function SaveStats(player, entry, stamp)
         killStamp, deathStamp,
         CONFIG.STATS_TABLE, CONFIG.STATS_TABLE
     ))
+
+    NotifyStatsChanged(player)
 end
 
 -- ---------------------------------------------------------
@@ -718,6 +732,34 @@ end
 -- The rule for a level gap: { xpPercent, countsKill, countsStreak }.
 function PvpTracker.GetGapRule(levelGap)
     return GetGapRule(levelGap)
+end
+
+-- The lowest and highest level gap in the table (gaps beyond
+-- them use the edge rows).
+function PvpTracker.GetGapRange()
+    return gapMin, gapMax
+end
+
+-- Run a function whenever a player's kills/deaths/streak change
+-- (kill, death, streak ended by any death):
+--   PvpTracker.OnStatsChanged(function(player) ... end)
+function PvpTracker.OnStatsChanged(listener)
+    if type(listener) == "function" then
+        table.insert(statsListeners, listener)
+    end
+end
+
+-- The streak milestones (copies):
+--   { whisperAt = {...}, worldAt = {...}, endedMin = n, enabled = bool }
+function PvpTracker.GetMilestones()
+    local A = CONFIG.ANNOUNCE
+    local function copy(t) local c = {} for i, v in ipairs(t) do c[i] = v end return c end
+    return {
+        whisperAt = copy(A.WHISPER_AT),
+        worldAt = copy(A.WORLD_AT),
+        endedMin = A.ENDED_MIN,
+        enabled = A.ENABLED,
+    }
 end
 
 PrintInfo("[PvpTracker] Loaded.")

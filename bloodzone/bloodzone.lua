@@ -22,6 +22,10 @@
 --     number shows their counted kills in this Blood Zone
 --   * everyone online gets announcements: start, REMAINING_AT
 --     minutes left, end
+--   * when it ends, the top 3 killers and everyone else with
+--     enough kills get rewards (bloodzone_rewards): gold and
+--     items by mail from their faction's herald, honor directly
+--     (or at the next login if offline); the top 3 are announced
 --   * players with the AIO_Client addon see the Blood Zone
 --     frame (zone, timer, their kills, top killer); see
 --     addons/bloodzone_ui.lua
@@ -35,7 +39,9 @@
 --   .bloodzone set <id>   GM: start the zone with that zone id now
 --
 -- Database: acore_scripts (bloodzone_zones, bloodzone_state,
---           bloodzone_messages); acore_world game_event 200+
+--           bloodzone_messages, bloodzone_rewards,
+--           bloodzone_standings, bloodzone_reward_log,
+--           bloodzone_pending_honor); acore_world game_event 200+
 -- Depends on: utilities/chat_utils.lua, pvp/pvp_xp.lua,
 --             pvp/pvp_tracker.lua
 -- =========================================================
@@ -97,12 +103,30 @@ local CONFIG = {
     -- The status command is open to everyone.
     GM_MIN_RANK = 2,
 
+    -- Rewards when a zone ends (amounts: bloodzone_rewards).
+    REWARDS_ENABLED = true,
+    MAIL_STATIONERY = 41,          -- MAIL_STATIONERY_DEFAULT (Mail.h)
+    MAIL_SUBJECT = "Blood Zone: {zone} - {place}",
+    MAIL_TEXT = "{player},\n\nyou finished {place} in the Blood Zone in {zone} with {kills} kills. "
+        .. "Here is your share of the spoils.\n\n{honorNote}\n\nSee you at the next one. Try to survive it.",
+    HONOR_NOTE_ONLINE = "{honor} honor has already been added.",
+    HONOR_NOTE_OFFLINE = "{honor} honor will be added when you next log in.",
+    RESULTS_TEXT = "Blood Zone {zone} results: {results}",
+
+    -- How many standings rows players see in the UI.
+    STANDINGS_SHOWN = 5,
+
     ZONE_TABLE = "acore_scripts.bloodzone_zones",
     STATE_TABLE = "acore_scripts.bloodzone_state",
     MESSAGE_TABLE = "acore_scripts.bloodzone_messages",
+    REWARD_TABLE = "acore_scripts.bloodzone_rewards",
+    STANDINGS_TABLE = "acore_scripts.bloodzone_standings",
+    REWARD_LOG_TABLE = "acore_scripts.bloodzone_reward_log",
+    PENDING_HONOR_TABLE = "acore_scripts.bloodzone_pending_honor",
 }
 
 -- ALE event IDs (modules/mod-ale/src/LuaEngine/Hooks.h)
+local PLAYER_EVENT_ON_LOGIN       = 3
 local PLAYER_EVENT_ON_LOGOUT      = 4
 local PLAYER_EVENT_ON_UPDATE_ZONE = 27
 local PLAYER_EVENT_ON_COMMAND     = 42
@@ -131,7 +155,11 @@ local playerZone = {}
 -- (guidLow -> count). Reset when a new zone starts; kept when
 -- a player leaves and comes back.
 local zoneKills = {}
-local zoneKillNames = {}    -- guidLow -> character name (for the top killer)
+local zoneKillNames = {}    -- guidLow -> character name
+local zoneKillTeams = {}    -- guidLow -> TeamId (for the herald on reward mail)
+local zoneKillTimes = {}    -- guidLow -> unix time of the last kill (ties)
+
+local rewardsByPlace = {}   -- place (0-3) -> reward row
 
 -- ---------------------------------------------------------
 -- Loading
@@ -142,7 +170,8 @@ local function LoadZones()
     zones, zoneOrder = {}, {}
 
     local result = WorldDBQuery(string.format([[
-        SELECT zone_id, name, map_id, game_event_id, weather_type, weather_grade, weight
+        SELECT zone_id, name, map_id, game_event_id, weather_type, weather_grade, weight, map_art,
+               map_x, map_y, icon
         FROM %s WHERE enabled = 1 ORDER BY zone_id
     ]], CONFIG.ZONE_TABLE))
 
@@ -156,6 +185,12 @@ local function LoadZones()
                 weatherType = result:GetUInt32(4),
                 weatherGrade = result:GetFloat(5),
                 weight = result:GetUInt32(6),
+                mapArt = result:GetString(7),     -- UI banner (WorldMapArea.dbc name)
+                -- world map marker (0-1 on the continent map); DECIMAL
+                -- columns are read as text to avoid a type mismatch
+                mapX = tonumber(result:GetString(8)) or 0,
+                mapY = tonumber(result:GetString(9)) or 0,
+                icon = result:GetString(10),      -- UI icon (SpellIcon.dbc path)
             }
             zones[row.zoneId] = row
             table.insert(zoneOrder, row.zoneId)
@@ -176,6 +211,67 @@ local function LoadMessages()
             end
         until not result:NextRow()
     end
+end
+
+local function LoadRewards()
+
+    rewardsByPlace = {}
+
+    local result = WorldDBQuery(string.format([[
+        SELECT place, min_kills, gold, honor, item1_entry, item1_count, item2_entry, item2_count
+        FROM %s WHERE enabled = 1
+    ]], CONFIG.REWARD_TABLE))
+
+    if result then
+        repeat
+            local items = {}
+            for col = 4, 6, 2 do
+                local entry, count = result:GetUInt32(col), result:GetUInt32(col + 1)
+                if entry > 0 and count > 0 then
+                    table.insert(items, { entry = entry, count = count })
+                end
+            end
+            rewardsByPlace[result:GetUInt32(0)] = {
+                place = result:GetUInt32(0),
+                minKills = result:GetUInt32(1),
+                gold = result:GetUInt32(2),
+                honor = result:GetUInt32(3),
+                items = items,
+            }
+        until not result:NextRow()
+    end
+end
+
+-- Kill counts of the running zone, after a restart or reload.
+local function LoadStandings(runId)
+
+    zoneKills, zoneKillNames, zoneKillTeams, zoneKillTimes = {}, {}, {}, {}
+
+    local result = WorldDBQuery(string.format([[
+        SELECT character_guid, character_name, team_id, kills, last_kill_at
+        FROM %s WHERE realm_id = %u AND run_id = %u
+    ]], CONFIG.STANDINGS_TABLE, CONFIG.REALM_ID, runId))
+
+    if result then
+        repeat
+            local guid = result:GetUInt32(0)
+            zoneKillNames[guid] = result:GetString(1)
+            zoneKillTeams[guid] = result:GetUInt32(2)
+            zoneKills[guid] = result:GetUInt32(3)
+            zoneKillTimes[guid] = result:GetUInt32(4)
+        until not result:NextRow()
+    end
+end
+
+local function SaveStanding(guid)
+    WorldDBExecute(string.format([[
+        INSERT INTO %s (realm_id, run_id, character_guid, character_name, team_id, kills, last_kill_at)
+        VALUES (%u, %u, %u, '%s', %u, %u, %u) AS new
+        ON DUPLICATE KEY UPDATE kills = new.kills, last_kill_at = new.last_kill_at,
+            character_name = new.character_name
+    ]], CONFIG.STANDINGS_TABLE, CONFIG.REALM_ID, endsAt, guid,
+        (zoneKillNames[guid] or ""):gsub("'", "''"), zoneKillTeams[guid] or 0,
+        zoneKills[guid] or 0, zoneKillTimes[guid] or 0))
 end
 
 -- Returns zoneId, endsAt of the stored zone, or nil.
@@ -264,18 +360,55 @@ end
 -- The AIO frame (only if AIO is installed)
 -- ---------------------------------------------------------
 
--- Highest kill count in the running zone: name, kills (or nil, 0).
-local function TopKiller()
-    local bestGuid, best = nil, 0
+-- Everyone with kills in the running zone, best first. Ties:
+-- whoever reached the count first (earlier last kill) wins.
+local function Ranking()
+    local list = {}
     for guid, kills in pairs(zoneKills) do
-        if kills > best then
-            bestGuid, best = guid, kills
+        if kills > 0 then
+            table.insert(list, {
+                guid = guid,
+                name = zoneKillNames[guid] or "?",
+                team = zoneKillTeams[guid] or 0,
+                kills = kills,
+                lastAt = zoneKillTimes[guid] or 0,
+            })
         end
     end
-    if not bestGuid then
+    table.sort(list, function(a, b)
+        if a.kills ~= b.kills then
+            return a.kills > b.kills
+        end
+        if a.lastAt ~= b.lastAt then
+            return a.lastAt < b.lastAt
+        end
+        return a.guid < b.guid
+    end)
+    return list
+end
+
+-- Highest kill count in the running zone: name, kills (or nil, 0).
+local function TopKiller()
+    local first = Ranking()[1]
+    if not first then
         return nil, 0
     end
-    return zoneKillNames[bestGuid], best
+    return first.name, first.kills
+end
+
+local PLACE_NAMES = { [1] = "1st place", [2] = "2nd place", [3] = "3rd place", [0] = "participation" }
+
+-- Which reward row a ranking position earns (or nil).
+local function RewardFor(position, kills)
+    local placeReward = rewardsByPlace[position]
+    if position <= 3 and placeReward and kills >= placeReward.minKills then
+        return placeReward
+    end
+    local part = rewardsByPlace[0]
+    if part and kills >= part.minKills then
+        return part
+    end
+    return nil
 end
 
 -- What one player's frame should show.
@@ -287,14 +420,51 @@ local function UiState(player)
 
     local topName, topKills = TopKiller()
 
+    -- Standings (top N) and the player's own position.
+    local ranking = Ranking()
+    local myGuid = player:GetGUIDLow()
+    local standings, myPlace, myReward = {}, nil, nil
+    for i, r in ipairs(ranking) do
+        if i <= CONFIG.STANDINGS_SHOWN then
+            table.insert(standings, { name = r.name, kills = r.kills, you = (r.guid == myGuid) })
+        end
+        if r.guid == myGuid then
+            myPlace = i
+            local reward = RewardFor(i, r.kills)
+            myReward = reward and reward.place or nil
+        end
+    end
+
+    -- What every place earns, for the Rewards list.
+    local rewardList = {}
+    for _, place in ipairs({ 1, 2, 3, 0 }) do
+        local r = rewardsByPlace[place]
+        if r then
+            table.insert(rewardList, {
+                place = place, minKills = r.minKills, gold = r.gold, honor = r.honor, items = r.items,
+            })
+        end
+    end
+
     return {
         zone = current.name,
+        mapArt = current.mapArt ~= "" and current.mapArt or nil,
+        mapId = current.mapId,
+        mapX = current.mapX,
+        mapY = current.mapY,
+        icon = current.icon ~= "" and current.icon or nil,
         left = math.max(0, endsAt - os.time()),
+        duration = CONFIG.DURATION_MINUTES * 60,
         inZone = player:GetZoneId() == current.zoneId,
         kills = zoneKills[player:GetGUIDLow()] or 0,
         top = topName,
         topKills = topKills,
         bonusText = string.format("x%s experience and honor", tostring(CONFIG.XP_MULTIPLIER)),
+        standings = standings,
+        myPlace = myPlace,
+        myReward = myReward,
+        rewards = rewardList,
+        rewardsEnabled = CONFIG.REWARDS_ENABLED,
     }
 end
 
@@ -358,6 +528,20 @@ local function SendEnterMessageToZone(zone)
     end
 end
 
+-- Buff on exactly the players in the current zone (after
+-- .reload ale, when nobody's zone changes).
+local function SyncBuffAll()
+    for _, player in ipairs(GetPlayersInWorld() or {}) do
+        if player:IsInWorld() then
+            if current and player:GetZoneId() == current.zoneId then
+                ApplyBuff(player)
+            else
+                RemoveBuff(player)
+            end
+        end
+    end
+end
+
 local function RemoveBuffFromAll()
     for _, player in ipairs(GetPlayersInWorld() or {}) do
         if player:IsInWorld() then
@@ -405,7 +589,9 @@ local function Activate(zone)
         StartGameEvent(zone.eventId, true)
     end
 
-    PvpXp.SetZoneMultiplier(zone.zoneId, CONFIG.XP_MULTIPLIER)
+    -- endsAt is set before every Activate (StartZone and the
+    -- restore at load).
+    PvpXp.SetZoneMultiplier(zone.zoneId, CONFIG.XP_MULTIPLIER, "Blood Zone", zone.name, endsAt)
     ApplyWeather(zone)
 end
 
@@ -419,17 +605,134 @@ local function Deactivate(zone)
     ClearWeather(zone)
 end
 
+-- ---------------------------------------------------------
+-- Rewards when a zone ends
+-- ---------------------------------------------------------
+
+local function Fill(text, values)
+    return ChatUtils.FillPlaceholders(text, values)
+end
+
+local function GiveReward(zone, position, entry, reward)
+
+    local placeName = PLACE_NAMES[reward.place]
+    local player = GetPlayerByGUID(GetPlayerGUID(entry.guid))
+    local online = player and player:IsInWorld()
+
+    -- Honor: now if online, otherwise at the next login.
+    if reward.honor > 0 then
+        if online then
+            player:ModifyHonorPoints(reward.honor)
+        else
+            WorldDBExecute(string.format([[
+                INSERT INTO %s (realm_id, character_guid, honor) VALUES (%u, %u, %u) AS new
+                ON DUPLICATE KEY UPDATE honor = honor + new.honor
+            ]], CONFIG.PENDING_HONOR_TABLE, CONFIG.REALM_ID, entry.guid, reward.honor))
+        end
+    end
+
+    -- Gold and items: one letter from the faction's herald.
+    local herald = ChatUtils.GetHeraldForTeam(entry.team)
+    local values = {
+        player = entry.name, zone = zone.name, place = placeName, kills = entry.kills,
+        honor = reward.honor,
+    }
+    values.honorNote = reward.honor > 0
+        and Fill(online and CONFIG.HONOR_NOTE_ONLINE or CONFIG.HONOR_NOTE_OFFLINE, values) or ""
+
+    local args = {
+        Fill(CONFIG.MAIL_SUBJECT, values),
+        Fill(CONFIG.MAIL_TEXT, values),
+        entry.guid,
+        herald and herald.guidLow or 0,
+        CONFIG.MAIL_STATIONERY,
+        0,                                  -- delay
+        reward.gold * 10000,                -- copper
+        0,                                  -- cash on delivery
+    }
+    local itemText = {}
+    for _, item in ipairs(reward.items) do
+        table.insert(args, item.entry)
+        table.insert(args, item.count)
+        table.insert(itemText, item.entry .. ":" .. item.count)
+    end
+    SendMail(unpack(args))
+
+    WorldDBExecute(string.format([[
+        INSERT INTO %s (realm_id, run_id, zone_id, character_guid, character_name, place, kills, gold, honor, items)
+        VALUES (%u, %u, %u, %u, '%s', %u, %u, %u, %u, '%s')
+    ]], CONFIG.REWARD_LOG_TABLE, CONFIG.REALM_ID, endsAt, zone.zoneId, entry.guid,
+        entry.name:gsub("'", "''"), reward.place, entry.kills, reward.gold, reward.honor,
+        table.concat(itemText, ",")))
+
+    if online then
+        player:SendBroadcastMessage(CONFIG.ANNOUNCE_COLOR .. Fill(
+            "Blood Zone {zone}: you finished {place} with {kills} kills. Check your mailbox.", values) .. "|r")
+    end
+end
+
+local function DistributeRewards(zone)
+
+    if not CONFIG.REWARDS_ENABLED then
+        return
+    end
+
+    local ranking = Ranking()
+    local results = {}
+
+    for position, entry in ipairs(ranking) do
+        local reward = RewardFor(position, entry.kills)
+        if reward then
+            GiveReward(zone, position, entry, reward)
+        end
+        if position <= 3 then
+            table.insert(results, string.format("%d. %s (%d)", position, entry.name, entry.kills))
+        end
+    end
+
+    if #results > 0 then
+        ChatUtils.SendToAll(CONFIG.ANNOUNCE_COLOR .. Fill(CONFIG.RESULTS_TEXT, {
+            zone = zone.name, results = table.concat(results, ", "),
+        }) .. "|r")
+    end
+
+    PrintInfo(string.format("[BloodZone] %s ended: %d players ranked, rewards sent.", zone.name, #ranking))
+end
+
+-- Honor owed from a zone that ended while the player was offline.
+local function PayPendingHonor(player)
+
+    local guid = player:GetGUIDLow()
+    local result = WorldDBQuery(string.format(
+        "SELECT honor FROM %s WHERE realm_id = %u AND character_guid = %u",
+        CONFIG.PENDING_HONOR_TABLE, CONFIG.REALM_ID, guid))
+
+    if not result then
+        return
+    end
+
+    local honor = result:GetUInt32(0)
+    WorldDBExecute(string.format("DELETE FROM %s WHERE realm_id = %u AND character_guid = %u",
+        CONFIG.PENDING_HONOR_TABLE, CONFIG.REALM_ID, guid))
+
+    if honor > 0 then
+        player:ModifyHonorPoints(honor)
+        player:SendBroadcastMessage(CONFIG.ANNOUNCE_COLOR
+            .. "Blood Zone: " .. honor .. " honor from your last reward has been added.|r")
+    end
+end
+
 -- End the current zone (if any) and start `zone` (or a random one).
 local function StartZone(zone)
 
     if current then
         Deactivate(current)
         Announce("end", current, 0)
+        DistributeRewards(current)
         RemoveBuffFromAll()
     end
 
-    zoneKills = {}
-    zoneKillNames = {}
+    zoneKills, zoneKillNames, zoneKillTeams, zoneKillTimes = {}, {}, {}, {}
 
     zone = zone or PickNext(current and current.zoneId)
 
@@ -512,7 +815,15 @@ local function OnUpdateZone(event, player, newZone, newArea)
     local oldZone = playerZone[guid]
     playerZone[guid] = newZone
 
-    if not current or oldZone == newZone then
+    -- Auras are saved at logout, so a player can log in with
+    -- the buff of a zone that has ended or moved meanwhile (this
+    -- event also fires at login): remove it outside the zone.
+    if not current then
+        RemoveBuff(player)
+        return
+    end
+
+    if oldZone == newZone then
         return
     end
 
@@ -520,10 +831,12 @@ local function OnUpdateZone(event, player, newZone, newArea)
         SendEnterMessage(player)
         ApplyBuff(player)
         PushUi(player)
-    elseif oldZone == current.zoneId then
-        SendZoneMessage(player, CONFIG.LEAVE_TEXT)
+    else
         RemoveBuff(player)
-        PushUi(player)
+        if oldZone == current.zoneId then
+            SendZoneMessage(player, CONFIG.LEAVE_TEXT)
+            PushUi(player)
+        end
     end
 end
 
@@ -543,20 +856,17 @@ local function OnCountedKill(info)
     end
 
     local guid = info.killer:GetGUIDLow()
-    local oldTop, oldTopKills = TopKiller()
 
     zoneKills[guid] = (zoneKills[guid] or 0) + 1
     zoneKillNames[guid] = info.killer:GetName()
+    zoneKillTeams[guid] = info.killer:GetTeam()
+    zoneKillTimes[guid] = os.time()
+    SaveStanding(guid)
     ApplyBuff(info.killer)
 
-    -- Everyone's frame shows the top killer: update all frames
-    -- only when that changed, otherwise just the killer's.
-    local newTop, newTopKills = TopKiller()
-    if newTop ~= oldTop or newTopKills ~= oldTopKills then
-        PushUiAll()
-    else
-        PushUi(info.killer)
-    end
+    -- Everyone's window shows the standings and their own place,
+    -- which any kill can change: update all (kills are rare).
+    PushUiAll()
 end
 
 local function OnLogout(event, player)
@@ -630,6 +940,12 @@ if CONFIG.ENABLED then
     math.randomseed(os.time())
     LoadZones()
     LoadMessages()
+    LoadRewards()
+
+    -- Standings of runs that ended more than a day ago are no
+    -- longer needed (rewards are in bloodzone_reward_log).
+    WorldDBExecute(string.format("DELETE FROM %s WHERE realm_id = %u AND run_id < %u",
+        CONFIG.STANDINGS_TABLE, CONFIG.REALM_ID, os.time() - 86400))
 
     -- Stop Blood Zone events left over from before (e.g. a zone
     -- that was disabled meanwhile).
@@ -646,6 +962,7 @@ if CONFIG.ENABLED then
     if storedId and zones[storedId] and storedEnd and storedEnd > os.time() then
         current = zones[storedId]
         endsAt = storedEnd
+        LoadStandings(endsAt)
         Activate(current)
         PrintInfo(string.format("[BloodZone] Continuing %s, %d minutes left.", current.name, MinutesLeft()))
     else
@@ -662,6 +979,11 @@ if CONFIG.ENABLED then
     CreateLuaEvent(Tick, TICK_MS, 0)
 
     RegisterPlayerEvent(PLAYER_EVENT_ON_LOGOUT, OnLogout)
+    RegisterPlayerEvent(PLAYER_EVENT_ON_LOGIN, function(event, player)
+        if player then
+            PayPendingHonor(player)
+        end
+    end)
     RegisterPlayerEvent(PLAYER_EVENT_ON_UPDATE_ZONE, OnUpdateZone)
     RegisterPlayerEvent(PLAYER_EVENT_ON_COMMAND, OnCommand)
     RegisterPlayerEvent(PLAYER_EVENT_ON_RESURRECT, OnResurrect)
@@ -681,5 +1003,25 @@ if CONFIG.ENABLED then
         PushUiAll()
     end
 
+    SyncBuffAll()
+
     PrintInfo(string.format("[BloodZone] Loaded: %d zones.", #zoneOrder))
 end
+
+-- ---------------------------------------------------------
+-- Read-only API for other scripts (bloodzone_portal.lua):
+--   local BloodZone = require("bloodzone")
+--   local zone, endsAt = BloodZone.GetCurrent()
+--     zone = { zoneId, name, mapId } (a copy) or nil
+-- ---------------------------------------------------------
+
+local BloodZone = {}
+
+function BloodZone.GetCurrent()
+    if not current then
+        return nil, nil
+    end
+    return { zoneId = current.zoneId, name = current.name, mapId = current.mapId }, endsAt
+end
+
+return BloodZone

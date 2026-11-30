@@ -15,11 +15,13 @@ One open-world zone at a time is the **Blood Zone**, for 2 hours. Then the next 
 - **A buff while you're inside** ("Reported Kills"): its timer is the time left in the Blood Zone, and the number on
   the icon is your counted kills there. The game counts the time down by itself, with no addon.
 - **`.bloodzone` for everyone:** any player can ask where the Blood Zone is and how long is left.
-- **With AIO** (optional): players who have the `AIO_Client` addon get a **Blood Zone frame** that's always on screen.
-  It shows the zone, a live timer, their kills, and a top-killer icon whose tooltip names the zone's best killer. See
-  `addons/bloodzone_ui.lua`. They also get a **minimap button**, like the mail icon: hover for the status, click to
-  show or hide the frame, drag it around the minimap. It glows while you're in the zone. Players without the addon
-  still get everything else.
+- **Rewards** for the top 3 and everyone with 3+ kills when a zone ends: gold and items by mail, honor directly.
+- **A portal** (`bloodzone_portal.lua`): for 10 gold and a 5 minute cooldown, a player channels for 5 seconds and a
+  portal opens in front of them. It takes only its owner to the current Blood Zone, at their faction's graveyard there.
+- **With AIO** (optional): players who have the `AIO_Client` addon get **The Killing Field** section of the **Book of
+  Grudges** window (Battlefield, Body Count, Spoils of War, the portal button) and the Blood Zone **on the world map**
+  at every level (planet, continent and zone glow red, with a timer). Players without the addon still get everything
+  else.
 - **Survives restarts:** the running zone and its end time are stored, so a restart or `.reload ale` continues it.
 - **GM commands** to switch the zone.
 
@@ -36,29 +38,41 @@ Duskwood goes quiet again. For now.
 
 - **mod-ale**, plus `utilities/chat_utils.lua` and `pvp/` (`pvp_tracker.lua` + `pvp_xp.lua`) from this repository.
 - **MySQL 8.0.19+.**
-- **Write access to `acore_world` once**, for the game events, weather rows and decorations, plus a worldserver
-  restart afterwards.
+- **Write access to `acore_world` once**, for the game events, weather rows, decorations and the portal object, plus a
+  worldserver restart afterwards.
 
 ## Files
 
 ```text
 bloodzone/
-├── bloodzone.lua
+├── bloodzone.lua            ← the rotation, rewards, buff, UI state; returns a read-only API (GetCurrent)
+├── bloodzone_portal.lua     ← the portal (needs AIO)
 ├── README.md
 └── sql/
-    ├── bloodzone_world.sql    ← acore_world: game_weather, game_event 200–209, decorations
-    └── bloodzone_install.sql  ← acore_scripts: zones, state, announcement texts
+    ├── bloodzone_world.sql         ← acore_world: game_weather, game_event 200–209, decorations
+    ├── bloodzone_portal_world.sql  ← acore_world: gameobject_template 900100 (the portal)
+    ├── bloodzone_install.sql       ← acore_scripts: everything below, for a fresh install
+    └── updates/                    ← upgrades from older versions, run in name order
+        ├── 2026_11_30_01_rewards.sql          rewards, standings, reward log, pending honor
+        ├── 2026_11_30_02_map_art.sql          bloodzone_zones.map_art (card banners)
+        ├── 2026_11_30_03_map_marker.sql       bloodzone_zones.map_x / map_y (world map)
+        ├── 2026_11_30_04_zone_icon.sql        bloodzone_zones.icon
+        └── 2026_11_30_05_portal_arrivals.sql  bloodzone_arrivals (portal arrival points)
 ```
 
 ## Installation
 
-1. Run both SQL files:
+1. Run the SQL files:
    ```bash
    mysql -u root -p < lua_scripts/bloodzone/sql/bloodzone_world.sql
+   mysql -u root -p < lua_scripts/bloodzone/sql/bloodzone_portal_world.sql
    mysql -u root -p < lua_scripts/bloodzone/sql/bloodzone_install.sql
    ```
-   Both are safe to re-run. `bloodzone_world.sql` only adds rows in reserved ranges (event IDs 200–209, object GUIDs
-   9,000,000+), and contains its own undo statements.
+   All are safe to re-run. The world files only add rows in reserved ranges (event IDs 200–209, object GUIDs
+   9,000,000+, gameobject template 900100), and contain their own undo statements.
+
+   **Upgrading from v1.3.0:** run `bloodzone_portal_world.sql` and the files in `sql/updates/` in name order instead
+   of the install file.
 2. Copy `bloodzone/` into `lua_scripts/` (next to `pvp/` and `utilities/`).
 3. **Restart the worldserver.** The game events and weather rows are loaded at startup, so `.reload ale` is not enough
    the first time.
@@ -81,6 +95,14 @@ bloodzone/
 
 Everything lives in `acore_scripts.bloodzone_zones`. Change `weather_type` / `weather_grade`, set `weight` (the
 relative chance of being picked next; 0 = never) or `enabled`, then `.reload ale`.
+
+For the UI each zone also has (all optional):
+- `map_art`: the zone's world-map folder (WorldMapArea.dbc internal name, e.g. `Hilsbrad` — the client's spelling),
+  used as card banners;
+- `map_x` / `map_y`: where the zone sits on its continent's world map (0–1), for the world map marker;
+- `icon`: the zone's own icon (SpellIcon.dbc path, e.g. `Interface\Icons\Achievement_Zone_Duskwood`).
+
+Portal arrival points are in `bloodzone_arrivals` (see [Portal](#portal)).
 
 **Adding a zone** takes:
 - a row in `bloodzone_zones`;
@@ -185,12 +207,68 @@ They also work from the worldserver console (without the dot).
 - **New zones need a restart:** a zone added to `acore_world` (event, weather row, decorations) only works after a
   worldserver restart.
 - **Rotation is random,** never the same zone twice in a row. A fixed schedule isn't supported yet.
+- **Portal cooldowns live in memory:** a restart or `.reload ale` resets them.
 
-## AIO frame (optional)
+## Rewards
 
-If `aio/` (AIO) is installed, `bloodzone.lua` also drives `addons/bloodzone_ui.lua`:
-- **What's sent:** `{ zone, left (seconds), inZone, kills, top, topKills, bonusText }`, with
-  `AIO.Handle(player, "BloodZoneUI", "Update", state)`.
+When a Blood Zone ends, everyone with kills there is ranked. Ties go to whoever reached the count **first**.
+
+| Place | Default reward |
+|---|---|
+| 1st | 500 gold, 2,000 honor, 3× Wintergrasp Mark of Honor (43589), 5× Potion of Speed (40211) |
+| 2nd | 250 gold, 1,000 honor, 2× Wintergrasp Mark of Honor, 3× Potion of Speed |
+| 3rd | 100 gold, 500 honor, 1× Wintergrasp Mark of Honor, 2× Potion of Speed |
+| Everyone else with 3+ kills | 25 gold, 200 honor, 5× Runic Healing Potion (33447) |
+
+- **Gold and items** arrive as one letter from the player's faction **herald** (`SendMail`, default stationery). It also
+  works for players who are offline.
+- **Honor** is added at once if the player is online. Otherwise it's stored in `bloodzone_pending_honor` and added at
+  their next login. Mail can't carry honor; that's the core's rule.
+- **The top 3 are announced** to everyone online. Every reward is logged in `bloodzone_reward_log`.
+- **Amounts** live in `bloodzone_rewards`: `place` 1–3 or 0 (participation), `min_kills`, `gold` (in gold, not copper),
+  `honor`, and up to two items. Run `.reload ale` after changes.
+- **Standings** are stored in `bloodzone_standings` while the zone runs, so a restart doesn't lose them. Rows of runs
+  that ended more than a day ago are deleted at load.
+- **Mail texts** are `MAIL_SUBJECT` / `MAIL_TEXT` in `CONFIG` (`{player} {zone} {place} {kills} {honor} {honorNote}`).
+- **Upgrading from v1.3.0:** run `sql/updates/2026_11_30_01_rewards.sql`.
+
+## Portal
+
+`bloodzone_portal.lua` (needs AIO for the button). In the Book of Grudges, **The Killing Field → Battlefield** (and the
+Blood Zone card on **Call to Arms**) has an **"Open a portal"** button when you're outside the zone.
+
+1. The server checks: a Blood Zone is running, you're not already in it, not in combat, not dead, not in a dungeon /
+   battleground / arena, no portal of yours is open, the cooldown is over, and you have the gold. A refusal shows as a
+   red error in the middle of the screen (and in chat).
+2. You **channel for 5 seconds** (a cast bar appears). Moving, combat or death interrupts it; nothing is paid.
+3. You pay **10 gold**, the cooldown (**5 minutes**) starts, and a **portal** (gameobject 900100, mage portal model)
+   opens 3 yards in front of you for **60 seconds**.
+4. **Only you** can use it. It takes you to the Blood Zone that is current **when you step in**, at a random arrival
+   point of your faction there, or a neutral one if the zone has none for your faction.
+
+| Setting (top of `bloodzone_portal.lua`) | Default | Meaning |
+|---|---|---|
+| `COST_GOLD` | 10 | Price per portal |
+| `COOLDOWN_MINUTES` | 5 | Per character, from when the portal opens |
+| `CHANNEL_SECONDS` | 5 | Channel before it opens |
+| `LIFETIME_SECONDS` | 60 | How long the portal stays |
+| `DISTANCE` | 3 | Yards in front of the player |
+| `GO_ENTRY` | 900100 | The portal object (`bloodzone_portal_world.sql`) |
+
+**Arrival points** are in `acore_scripts.bloodzone_arrivals` (`zone_id`, `team` 0 Alliance / 1 Horde / 2 anyone,
+`map_id`, `x`, `y`, `z`, `o`, `name`, `enabled`). The shipped 49 points are the zones' own graveyards; graveyards
+outside their zone were left out (e.g. Lakeshire, which `graveyard_zone` lists for Duskwood). `.reload ale` after
+changes. Every request, portal and arrival is logged as `[BloodZonePortal]` in the worldserver log.
+
+The portal's look is `displayId` in `gameobject_template` 900100 (4396 = the Stormwind mage portal). Use only displays
+that exist in the client's `GameObjectDisplayInfo.dbc`, or the portal is invisible; template changes need a restart.
+
+## Book of Grudges (AIO, optional)
+
+If `aio/` (AIO) is installed, `bloodzone.lua` also drives **The Killing Field** in `addons/bloodzone_ui.lua`:
+- **What's sent:** `{ zone, mapArt, mapId, mapX, mapY, icon, left (seconds), duration, inZone, kills, top, topKills,
+  bonusText, standings, myPlace, myReward, rewards }`, with `AIO.Handle(player, "BloodZoneUI", "Update", state)`.
+  The portal sends its own `BloodZonePortal` messages (state, cast start/stop, refusals).
 - **When it's sent:**
   - at login (through `AIO.AddOnInit`, together with the addon code);
   - when a zone starts;
@@ -202,7 +280,8 @@ If `aio/` (AIO) is installed, `bloodzone.lua` also drives `addons/bloodzone_ui.l
 
 ## Uninstalling
 
-1. Delete `bloodzone/bloodzone.lua`, then `.reload ale`. Then `.bloodzone` no longer exists, and the next restart
-   leaves every event off.
-2. Run the undo statements at the top of `sql/bloodzone_world.sql`, and drop `bloodzone_zones`, `bloodzone_state`
-   and `bloodzone_messages`.
+1. Delete `bloodzone/bloodzone.lua` and `bloodzone/bloodzone_portal.lua`, then `.reload ale`. Then `.bloodzone` no
+   longer exists, and the next restart leaves every event off.
+2. Run the undo statements at the top of `sql/bloodzone_world.sql` and `sql/bloodzone_portal_world.sql`, and drop the
+   `bloodzone_*` tables in `acore_scripts` (zones, state, messages, rewards, standings, reward_log, pending_honor,
+   arrivals).
