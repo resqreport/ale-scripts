@@ -53,12 +53,16 @@ local TITLE = "Book of Grudges"
 local TAB_NAMES = { "Bloodshed", "Hall of Grudges" }
 
 local A = "Interface\\AchievementFrame\\"
-local WIDTH, HEIGHT = 768, 500
+-- A footer strip under the categories and pages (the Pact band,
+-- addons/pact_ui.lua); the window is taller by this much.
+local FOOTER_H = 84
+
+local WIDTH, HEIGHT = 768, 500 + FOOTER_H
 local CATEGORIES_W = 197               -- no scroll bar: Blizzard's width without it
 -- Blizzard's panel is 504 px with a scroll bar to its right; we
 -- have no scroll bar, so the panel takes that space too.
 local CONTENT_W = WIDTH - 21 - CATEGORIES_W - 21
-local CONTENT_H = HEIGHT - 19 - 20     -- categories: 19 from the top, 20 from the bottom
+local CONTENT_H = HEIGHT - 19 - 20 - FOOTER_H     -- categories: 19 from the top, 20 + footer from the bottom
 
 UI.CONTENT_WIDTH = CONTENT_W
 UI.CONTENT_HEIGHT = CONTENT_H
@@ -99,10 +103,10 @@ bg:SetPoint("TOPLEFT", frame, "TOPLEFT", 16, -16)
 bg:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -16, 16)
 
 -- Metal borders
-local t = Tex(frame, "ARTWORK", A .. "UI-Achievement-MetalBorder-Left", 16, 436)
+local t = Tex(frame, "ARTWORK", A .. "UI-Achievement-MetalBorder-Left", 16, 436 + FOOTER_H)
 t:SetPoint("LEFT", frame, "LEFT", 14, 0)
 t:SetTexCoord(0, 1, 0, 0.87)
-t = Tex(frame, "ARTWORK", A .. "UI-Achievement-MetalBorder-Left", 16, 436)
+t = Tex(frame, "ARTWORK", A .. "UI-Achievement-MetalBorder-Left", 16, 436 + FOOTER_H)
 t:SetPoint("RIGHT", frame, "RIGHT", -13, 0)
 t:SetTexCoord(1, 0, 0.87, 0)
 t = Tex(frame, "ARTWORK", A .. "UI-Achievement-MetalBorder-Top", nil, 16)
@@ -118,7 +122,7 @@ t:SetTexCoord(0.87, 0, 0, 1)
 -- achievement background) and its watermark.
 local categoriesBG = Tex(frame, "ARTWORK", A .. "UI-Achievement-AchievementBackground", 195)
 categoriesBG:SetPoint("TOPLEFT", frame, "TOPLEFT", 25, -23)
-categoriesBG:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 25, 23)
+categoriesBG:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 25, 23 + FOOTER_H)
 
 local watermark = Tex(frame, "OVERLAY", A .. "UI-Achievement-AchievementWatermark", 167, 256)
 watermark:SetPoint("BOTTOMLEFT", categoriesBG, "BOTTOMLEFT", 0, 0)
@@ -206,7 +210,7 @@ close:SetScript("OnClick", function() frame:Hide() end)
 
 local categories = CreateFrame("Frame", nil, frame)
 categories:SetPoint("TOPLEFT", frame, "TOPLEFT", 21, -19)
-categories:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 21, 20)
+categories:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 21, 20 + FOOTER_H)
 categories:SetWidth(CATEGORIES_W)
 categories:SetBackdrop({
     edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", tile = true, tileSize = 16, edgeSize = 16,
@@ -239,6 +243,29 @@ unavailableText:SetPoint("CENTER", content, "CENTER", 0, 20)
 unavailableText:SetWidth(CONTENT_W - 80)
 unavailableText:SetTextColor(0.8, 0.8, 0.8)
 unavailableText:Hide()
+
+-- ---------------------------------------------------------
+-- Footer: a strip across the bottom, under a metal divider like the
+-- window's own borders. Filled by addons/pact_ui.lua (UI.footer).
+-- ---------------------------------------------------------
+
+local footer = CreateFrame("Frame", "ChaosMainFooter", frame)
+footer:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 21, 20)
+footer:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -21, 20)
+footer:SetHeight(FOOTER_H - 8)
+footer:SetBackdrop({
+    edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", tile = true, tileSize = 16, edgeSize = 16,
+    insets = { left = 5, right = 5, top = 5, bottom = 5 },
+})
+local footerBG = Tex(footer, "BACKGROUND", A .. "UI-Achievement-AchievementBackground")
+footerBG:SetPoint("TOPLEFT", footer, "TOPLEFT", 4, -4)
+footerBG:SetPoint("BOTTOMRIGHT", footer, "BOTTOMRIGHT", -4, 4)
+local footerDivider = Tex(frame, "ARTWORK", A .. "UI-Achievement-MetalBorder-Top", nil, 16)
+footerDivider:SetPoint("BOTTOMLEFT", footer, "TOPLEFT", 4, -4)
+footerDivider:SetPoint("BOTTOMRIGHT", footer, "TOPRIGHT", -4, -4)
+footerDivider:SetTexCoord(0, 0.87, 1, 0)
+UI.footer = footer
+UI.FOOTER_WIDTH = WIDTH - 42
 
 -- ---------------------------------------------------------
 -- Bottom tabs (AchievementFrameTabButtonTemplate)
@@ -568,11 +595,39 @@ local function ToggleMain()
 end
 
 -- ---------------------------------------------------------
+-- J opens/closes the window (J is unbound in 3.3.5). AIO can't ship
+-- a Bindings.xml, so it's an override binding that "clicks" a hidden
+-- button (SetOverrideBindingClick, see FrameXML RestrictedFrames.lua):
+-- it sits on top of the normal bindings without changing them and is
+-- set again every session. Override bindings can't change in combat,
+-- so after a /reload in combat it waits for the end of the fight.
+-- ---------------------------------------------------------
+
+local TOGGLE_KEY = "J"
+
+local toggleButton = CreateFrame("Button", "ChaosBookToggleButton", UIParent)
+toggleButton:Hide()
+toggleButton:SetScript("OnClick", function() ToggleMain() end)
+
+local bindOwner = CreateFrame("Frame")
+local function ApplyBinding()
+    if InCombatLockdown() then
+        bindOwner:RegisterEvent("PLAYER_REGEN_ENABLED")
+        return
+    end
+    bindOwner:UnregisterEvent("PLAYER_REGEN_ENABLED")
+    ClearOverrideBindings(bindOwner)
+    SetOverrideBindingClick(bindOwner, false, TOGGLE_KEY, "ChaosBookToggleButton")
+end
+bindOwner:SetScript("OnEvent", ApplyBinding)
+ApplyBinding()
+
+-- ---------------------------------------------------------
 -- One minimap button for everything
 -- ---------------------------------------------------------
 
 local function MainTooltip()
-    GameTooltip:AddLine(TITLE, UI.PURPLE[1], UI.PURPLE[2], UI.PURPLE[3])
+    GameTooltip:AddDoubleLine(TITLE, TOGGLE_KEY, UI.PURPLE[1], UI.PURPLE[2], UI.PURPLE[3], 1, 0.82, 0)
     for _, s in ipairs(sections) do
         if s.tooltip then
             GameTooltip:AddLine(" ")

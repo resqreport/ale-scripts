@@ -419,7 +419,8 @@ Grudges window (`addons/_chaos_ui_main.lua`) and **Your Record** on its Hall of 
   equal-level victim is worth (XP or honor, rested included);
 - **Blessings of Carnage:** every bonus, active or not, with details: the streak bonus, zone bonuses (Blood Zone:
   where and how long), rested XP (the pool left), and "Ending a streak" with the biggest streak online you could end
-  and where; plus the combined multiplier;
+  and where (only players you can attack: the other faction, or anyone inside the free-for-all Blood Zone); plus the
+  combined multiplier;
 - **Blood Money:** how the next kill is worked out (base, each factor, rested, total) and the victim-level table
   from `pvp_level_gap`;
 - **Your Record:** best streak, kills, deaths, kills per death. The kills also show on the window's header shield.

@@ -15,6 +15,9 @@ One open-world zone at a time is the **Blood Zone**, for 2 hours. Then the next 
 - **A buff while you're inside** ("Reported Kills"): its timer is the time left in the Blood Zone, and the number on
   the icon is your counted kills there. The game counts the time down by itself, with no addon.
 - **`.bloodzone` for everyone:** any player can ask where the Blood Zone is and how long is left.
+- **Free for all inside the zone** (on a PvP realm, `GameType = 1`): everyone in the Blood Zone can attack everyone,
+  own faction included; everywhere else it's faction against faction. Safe areas inside a zone stay safe; after
+  leaving, the FFA flag stays 30 seconds (not after a teleport or in a city).
 - **Rewards** for the top 3 and everyone with 3+ kills when a zone ends: gold and items by mail, honor directly.
 - **A portal** (`bloodzone_portal.lua`): for 10 gold and a 5 minute cooldown, a player channels for 5 seconds and a
   portal opens in front of them. It takes only its owner to the current Blood Zone, at their faction's graveyard there.
@@ -57,7 +60,8 @@ bloodzone/
         ├── 2026_11_30_02_map_art.sql          bloodzone_zones.map_art (card banners)
         ├── 2026_11_30_03_map_marker.sql       bloodzone_zones.map_x / map_y (world map)
         ├── 2026_11_30_04_zone_icon.sql        bloodzone_zones.icon
-        └── 2026_11_30_05_portal_arrivals.sql  bloodzone_arrivals (portal arrival points)
+        ├── 2026_11_30_05_portal_arrivals.sql  bloodzone_arrivals (portal arrival points)
+        └── 2026_11_30_06_safe_areas.sql       bloodzone_safe_areas (no FFA there)
 ```
 
 ## Installation
@@ -231,6 +235,21 @@ When a Blood Zone ends, everyone with kills there is ranked. Ties go to whoever 
   that ended more than a day ago are deleted at load.
 - **Mail texts** are `MAIL_SUBJECT` / `MAIL_TEXT` in `CONFIG` (`{player} {zone} {place} {kills} {honor} {honorNote}`).
 - **Upgrading from v1.3.0:** run `sql/updates/2026_11_30_01_rewards.sql`.
+
+## Free for all
+
+Meant for a **PvP realm** (`GameType = 1` in `worldserver.conf`): faction against faction everywhere, free for all
+inside the Blood Zone. `FFA_IN_ZONE` / `FFA_LEAVE_SECONDS` at the top of `bloodzone.lua`.
+
+- Everyone in the zone gets the game's FFA flag (`Unit:SetFFA`), GMs excepted. The core removes it on every area
+  change; `PLAYER_EVENT_ON_FFAPVP_CHANGE` (46) and `PLAYER_EVENT_ON_UPDATE_AREA` (47) put it back, and the
+  once-a-minute tick re-checks everyone in the zone.
+- **Safe areas:** `acore_scripts.bloodzone_safe_areas` (`area_id`, `zone_id`, `name`, `enabled`). Shipped with the
+  12 sanctuary areas of the Argent Tournament (Icecrown) from `AreaTable.dbc`; add your own protected spots by area
+  ID, then `.reload ale`.
+- **Leaving:** the flag stays `FFA_LEAVE_SECONDS` (30), so nobody escapes by stepping over the border; it ends at once
+  on a map change (teleport, hearthstone) or in a capital / Shattrath / Dalaran.
+- When the zone moves, players in the old zone get the same 30 seconds.
 
 ## Portal
 

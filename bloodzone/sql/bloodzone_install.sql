@@ -211,3 +211,26 @@ INSERT IGNORE INTO `bloodzone_arrivals` (`zone_id`, `team`, `map_id`, `x`, `y`, 
 (440, 2, 1, -8591.8, -3629.76, 13.56, 0, 'Tanaris, Central GY'),
 (440, 2, 1, -9044.9, -2721.88, 37.38, 0, 'Tanaris, Southwest GY'),
 (440, 2, 1, -7753.64, -3009.76, 42.1, 0, 'Tanaris, Abyssal Sands');
+
+-- Safe areas inside Blood Zones (see updates/2026_11_30_06_safe_areas.sql).
+CREATE TABLE IF NOT EXISTS `bloodzone_safe_areas` (
+  `area_id`  int unsigned  NOT NULL COMMENT 'AreaTable.dbc area ID',
+  `zone_id`  int unsigned  NOT NULL COMMENT 'the zone it belongs to',
+  `name`     varchar(100)  NOT NULL DEFAULT '',
+  `enabled`  tinyint(1)    NOT NULL DEFAULT '1',
+  PRIMARY KEY (`area_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+INSERT IGNORE INTO `bloodzone_safe_areas` (`area_id`, `zone_id`, `name`) VALUES
+(4658, 210, 'Argent Tournament Grounds'),
+(4666, 210, 'Sunreaver Pavilion'),
+(4667, 210, 'Silver Covenant Pavilion'),
+(4669, 210, 'The Ring of Champions'),
+(4670, 210, 'The Aspirants'' Ring'),
+(4671, 210, 'The Argent Valiants'' Ring'),
+(4672, 210, 'The Alliance Valiants'' Ring'),
+(4673, 210, 'The Horde Valiants'' Ring'),
+(4674, 210, 'Argent Pavilion'),
+(4676, 210, 'Sunreaver Pavilion'),
+(4677, 210, 'Silver Covenant Pavilion'),
+(4862, 210, 'The Frozen Halls');

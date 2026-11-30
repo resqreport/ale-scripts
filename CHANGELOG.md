@@ -1,5 +1,28 @@
 # Changelog
 
+## v1.5.0 (2026-11-30)
+
+### Free for all in the Blood Zone, new (for a PvP realm, `GameType = 1`)
+- Everyone in the Blood Zone gets the FFA flag (own faction included), re-applied on area changes and every minute;
+  `bloodzone_safe_areas` (update `2026_11_30_06`) keeps sanctuaries safe; 30 s after leaving unless teleporting or
+  entering a city. Enter message and bonus text say "free for all".
+- Hunt card (Call to Arms, Blessings of Carnage): only players you can attack.
+
+### Book of Grudges
+- Opens and closes with **J**.
+- The Pact band redesigned (dark painted strip, emblem, a red track through 11 rewards, Claim all); the Blood Pact
+  page shows chapters of 5 achievement-style rows with the real reward names.
+
+### Blood Pact and Contracts (`pact/`, `addons/pact_ui.lua`), new
+- A 4-week season pass per account with 30 tiers (season 1 "Pact of First Blood"), rewards claimed in the Book of
+  Grudges (mail from the herald, honor directly). Marks of Blood from daily contracts, counted kills (10) and Killing
+  Field places (150/100/75).
+- 3 daily contracts per account from a pool of 30 types (PvP, creatures, elites, rares, dungeon bosses, quests,
+  gathering, duels, battlegrounds, gold), 06:00 reset, one reroll a day. Creature kills by your pet and by group
+  members within 74 yards count too (once per account).
+- UI: the Pact band along the bottom of the Book of Grudges (the window is 74 px taller), Blood Pact and Contracts
+  sections, Call to Arms cards. `BloodZone.OnResults` for the final ranking of a zone.
+
 ## v1.4.0 (2026-11-30)
 
 ### Book of Grudges: one window for everything (AIO, `addons/`), new

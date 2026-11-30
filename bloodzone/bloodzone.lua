@@ -76,7 +76,7 @@ local CONFIG = {
     -- Messages on entering / leaving the zone ({zone}, {minutes}).
     -- Colour codes work: |cffRRGGBB ... |r
     -- "\n" starts a new line.
-    ENTER_TEXT = "Blood Zone: {zone}\n{minutes} minutes left\nDouble experience and honor",
+    ENTER_TEXT = "Blood Zone: {zone}\n{minutes} minutes left\nDouble experience and honor\nFree for all: everyone is your enemy",
     LEAVE_TEXT = "You leave the Blood Zone",
 
     -- How those messages are shown:
@@ -97,6 +97,15 @@ local CONFIG = {
     -- reported during this sortie.") is a dummy aura with no
     -- effect, stacks to 99, shown as a buff. 0 = no buff.
     BUFF_SPELL = 61127,
+
+    -- Free-for-all inside the Blood Zone (meant for a PvP realm,
+    -- GameType = 1: everywhere else it's faction against faction).
+    -- Everyone in the zone gets the FFA flag, except in
+    -- bloodzone_safe_areas and for GMs. After leaving, the flag stays
+    -- FFA_LEAVE_SECONDS (like the core's FFAPvPTimer), unless the
+    -- player changes map or enters a city / sanctuary.
+    FFA_IN_ZONE = true,
+    FFA_LEAVE_SECONDS = 30,
 
     -- Who may use ".bloodzone next" and ".bloodzone set"
     -- (account security level: 1 moderator, 2 GM, 3 admin).
@@ -120,6 +129,7 @@ local CONFIG = {
     STATE_TABLE = "acore_scripts.bloodzone_state",
     MESSAGE_TABLE = "acore_scripts.bloodzone_messages",
     REWARD_TABLE = "acore_scripts.bloodzone_rewards",
+    SAFE_AREA_TABLE = "acore_scripts.bloodzone_safe_areas",
     STANDINGS_TABLE = "acore_scripts.bloodzone_standings",
     REWARD_LOG_TABLE = "acore_scripts.bloodzone_reward_log",
     PENDING_HONOR_TABLE = "acore_scripts.bloodzone_pending_honor",
@@ -131,6 +141,8 @@ local PLAYER_EVENT_ON_LOGOUT      = 4
 local PLAYER_EVENT_ON_UPDATE_ZONE = 27
 local PLAYER_EVENT_ON_COMMAND     = 42
 local PLAYER_EVENT_ON_RESURRECT   = 36
+local PLAYER_EVENT_ON_FFAPVP_CHANGE = 46
+local PLAYER_EVENT_ON_UPDATE_AREA   = 47
 
 local TICK_MS = 60000
 
@@ -459,7 +471,8 @@ local function UiState(player)
         kills = zoneKills[player:GetGUIDLow()] or 0,
         top = topName,
         topKills = topKills,
-        bonusText = string.format("x%s experience and honor", tostring(CONFIG.XP_MULTIPLIER)),
+        bonusText = string.format("x%s experience and honor%s", tostring(CONFIG.XP_MULTIPLIER),
+            CONFIG.FFA_IN_ZONE and ", free for all" or ""),
         standings = standings,
         myPlace = myPlace,
         myReward = myReward,
@@ -581,6 +594,134 @@ end
 -- Starting and ending a zone
 -- ---------------------------------------------------------
 
+-- ---------------------------------------------------------
+-- Free-for-all inside the Blood Zone
+-- The core removes the FFA flag on every area change (the realm
+-- isn't FFA); PLAYER_EVENT_ON_FFAPVP_CHANGE / _ON_UPDATE_AREA put
+-- it back while the player is inside. Unit:SetFFA sets only the
+-- flag (no core update), so this can't loop.
+-- ---------------------------------------------------------
+
+-- Capitals and sanctuaries (AreaTable.dbc zones with
+-- AREA_FLAG_CAPITAL 0x100 or AREA_FLAG_SANCTUARY 0x800): the
+-- leaving grace never puts the flag back there.
+local NO_PVP_ZONES = {
+    [1497] = true, [1519] = true, [1537] = true, [1637] = true, [1638] = true,
+    [1657] = true, [3487] = true, [3557] = true, [3703] = true, [4395] = true,
+}
+
+local safeAreas = {}        -- areaId -> true
+local ffaLeaving = {}       -- guidLow -> { guid, at, map }
+local ffaGiven = {}         -- guidLow -> true: we set their FFA flag
+
+local function LoadSafeAreas()
+    safeAreas = {}
+    local r = WorldDBQuery(string.format("SELECT area_id FROM %s WHERE enabled = 1", CONFIG.SAFE_AREA_TABLE))
+    if r then
+        repeat
+            safeAreas[r:GetUInt32(0)] = true
+        until not r:NextRow()
+    end
+end
+
+local function InFfaZone(player)
+    return CONFIG.FFA_IN_ZONE and current ~= nil and player:GetZoneId() == current.zoneId
+        and not safeAreas[player:GetAreaId()] and not player:IsGM()
+end
+
+-- true when the player should be FFA right now.
+local function FfaWanted(player)
+    if InFfaZone(player) then
+        return true
+    end
+    local leaving = ffaLeaving[player:GetGUIDLow()]
+    if not leaving then
+        return false
+    end
+    if os.time() >= leaving.at or player:GetMapId() ~= leaving.map
+        or NO_PVP_ZONES[player:GetZoneId()] or safeAreas[player:GetAreaId()] or player:IsGM() then
+        ffaLeaving[player:GetGUIDLow()] = nil
+        return false
+    end
+    return true
+end
+
+local function SyncFfa(player)
+    if not CONFIG.FFA_IN_ZONE or not player or not player:IsInWorld() then
+        return
+    end
+    local guidLow = player:GetGUIDLow()
+    local wanted = FfaWanted(player)
+    if wanted then
+        if not player:IsFFAPvP() then
+            player:SetFFA(true)
+        end
+        ffaGiven[guidLow] = true
+    elseif ffaGiven[guidLow] then
+        -- Only take away a flag we gave: the core's own FFA areas
+        -- (e.g. Gurubashi Arena) manage theirs.
+        ffaGiven[guidLow] = nil
+        if player:IsFFAPvP() then
+            player:SetFFA(false)
+        end
+    end
+end
+
+local function StartLeaving(player)
+    if CONFIG.FFA_IN_ZONE and player:IsFFAPvP() then
+        ffaLeaving[player:GetGUIDLow()] = {
+            guid = player:GetGUID(), at = os.time() + CONFIG.FFA_LEAVE_SECONDS, map = player:GetMapId(),
+        }
+    end
+end
+
+local function OnFfaChange(event, player, hasFfa)
+    if not hasFfa and player and FfaWanted(player) then
+        player:SetFFA(true)
+        ffaGiven[player:GetGUIDLow()] = true
+    end
+end
+
+local function OnUpdateArea(event, player, oldArea, newArea)
+    if player then
+        SyncFfa(player)
+    end
+end
+
+-- Every 5 s: end the leaving graces that ran out.
+local function FfaTick()
+    local now = os.time()
+    for guidLow, leaving in pairs(ffaLeaving) do
+        if now >= leaving.at then
+            ffaLeaving[guidLow] = nil
+            local player = GetPlayerByGUID(leaving.guid)
+            if player and player:IsInWorld() and not InFfaZone(player) and ffaGiven[guidLow] then
+                ffaGiven[guidLow] = nil
+                if player:IsFFAPvP() then
+                    player:SetFFA(false)
+                end
+                player:SendBroadcastMessage(CONFIG.ANNOUNCE_COLOR .. "You are no longer free for all.|r")
+            end
+        end
+    end
+end
+
+-- After a zone switch or load: FFA on exactly the players inside.
+local function SyncFfaAll(previousZoneId)
+    if not CONFIG.FFA_IN_ZONE then
+        return
+    end
+    for _, player in ipairs(GetPlayersInWorld() or {}) do
+        if player:IsInWorld() then
+            if previousZoneId and player:GetZoneId() == previousZoneId and not InFfaZone(player) then
+                StartLeaving(player)
+            else
+                SyncFfa(player)
+            end
+        end
+    end
+end
+
 local function Activate(zone)
 
     -- Starting an event that is already active would spawn its
@@ -671,13 +812,27 @@ local function GiveReward(zone, position, entry, reward)
     end
 end
 
+-- Other scripts can listen for a zone's final ranking
+-- (BloodZone.OnResults, at the end of this file).
+local resultListeners = {}
+
+local function NotifyResults(zone, ranking)
+    for _, listener in ipairs(resultListeners) do
+        local ok, err = pcall(listener, zone, ranking)
+        if not ok then
+            PrintError("[BloodZone] results listener failed: " .. tostring(err))
+        end
+    end
+end
+
 local function DistributeRewards(zone)
+
+    local ranking = Ranking()
+    NotifyResults({ zoneId = zone.zoneId, name = zone.name }, ranking)
 
     if not CONFIG.REWARDS_ENABLED then
         return
     end
-
-    local ranking = Ranking()
     local results = {}
 
     for position, entry in ipairs(ranking) do
@@ -743,6 +898,7 @@ local function StartZone(zone)
         return
     end
 
+    local previousZoneId = current and current.zoneId
     current = zone
     endsAt = os.time() + CONFIG.DURATION_MINUTES * 60
     announced = {}
@@ -750,6 +906,7 @@ local function StartZone(zone)
 
     SaveState()
     Activate(current)
+    SyncFfaAll(previousZoneId)
     Announce("start", current, CONFIG.DURATION_MINUTES)
     SendEnterMessageToZone(current)
     PushUiAll()
@@ -788,14 +945,14 @@ local function Tick(eventId, delay, repeats)
         ApplyWeather(current)
     end
 
-    -- Safety net: anyone in the zone without the buff (died,
-    -- removed it, logged in) gets it back.
-    if CONFIG.BUFF_SPELL ~= 0 then
-        for _, player in ipairs(GetPlayersInWorld() or {}) do
-            if player:IsInWorld() and player:GetZoneId() == current.zoneId
-                and not player:HasAura(CONFIG.BUFF_SPELL) then
+    -- Safety net, once a minute, for everyone in the zone: the buff
+    -- (died, removed it, logged in) and the FFA flag.
+    for _, player in ipairs(GetPlayersInWorld() or {}) do
+        if player:IsInWorld() and player:GetZoneId() == current.zoneId then
+            if CONFIG.BUFF_SPELL ~= 0 and not player:HasAura(CONFIG.BUFF_SPELL) then
                 ApplyBuff(player)
             end
+            SyncFfa(player)
         end
     end
 end
@@ -830,13 +987,16 @@ local function OnUpdateZone(event, player, newZone, newArea)
     if newZone == current.zoneId then
         SendEnterMessage(player)
         ApplyBuff(player)
+        SyncFfa(player)
         PushUi(player)
     else
         RemoveBuff(player)
         if oldZone == current.zoneId then
+            StartLeaving(player)
             SendZoneMessage(player, CONFIG.LEAVE_TEXT)
             PushUi(player)
         end
+        SyncFfa(player)
     end
 end
 
@@ -871,7 +1031,10 @@ end
 
 local function OnLogout(event, player)
     if player then
-        playerZone[player:GetGUIDLow()] = nil
+        local guidLow = player:GetGUIDLow()
+        playerZone[guidLow] = nil
+        ffaLeaving[guidLow] = nil
+        ffaGiven[guidLow] = nil
     end
 end
 
@@ -941,6 +1104,7 @@ if CONFIG.ENABLED then
     LoadZones()
     LoadMessages()
     LoadRewards()
+    LoadSafeAreas()
 
     -- Standings of runs that ended more than a day ago are no
     -- longer needed (rewards are in bloodzone_reward_log).
@@ -987,6 +1151,9 @@ if CONFIG.ENABLED then
     RegisterPlayerEvent(PLAYER_EVENT_ON_UPDATE_ZONE, OnUpdateZone)
     RegisterPlayerEvent(PLAYER_EVENT_ON_COMMAND, OnCommand)
     RegisterPlayerEvent(PLAYER_EVENT_ON_RESURRECT, OnResurrect)
+    RegisterPlayerEvent(PLAYER_EVENT_ON_FFAPVP_CHANGE, OnFfaChange)
+    RegisterPlayerEvent(PLAYER_EVENT_ON_UPDATE_AREA, OnUpdateArea)
+    CreateLuaEvent(FfaTick, 5000, 0)
     PvpTracker.OnCountedKill(OnCountedKill)
 
     if AIO then
@@ -1004,6 +1171,7 @@ if CONFIG.ENABLED then
     end
 
     SyncBuffAll()
+    SyncFfaAll(nil)
 
     PrintInfo(string.format("[BloodZone] Loaded: %d zones.", #zoneOrder))
 end
@@ -1022,6 +1190,15 @@ function BloodZone.GetCurrent()
         return nil, nil
     end
     return { zoneId = current.zoneId, name = current.name, mapId = current.mapId }, endsAt
+end
+
+-- Run a function when a zone ends, with its final ranking:
+--   BloodZone.OnResults(function(zone, ranking) ... end)
+--   zone = { zoneId, name }; ranking[place] = { guid, name, team, kills }
+function BloodZone.OnResults(listener)
+    if type(listener) == "function" then
+        table.insert(resultListeners, listener)
+    end
 end
 
 return BloodZone

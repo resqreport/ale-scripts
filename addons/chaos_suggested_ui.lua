@@ -268,6 +268,72 @@ local function RestedCard(ks)
     }
 end
 
+local function PactCard(pact)
+    if not pact or not pact.active then
+        return nil
+    end
+    local claimable = UI.PactClaimableCount and UI.PactClaimableCount() or 0
+    if claimable > 0 then
+        return {
+            kicker = "BLOOD PACT",
+            painting = "WarlockCurses",
+            icon = "Interface\\Icons\\Spell_Shadow_DeathPact",
+            chip = claimable .. (claimable > 1 and " rewards" or " reward"),
+            chipColor = { 0.2, 1, 0.2 },
+            title = claimable > 1 and (claimable .. " Blood Pact rewards are waiting")
+                or ("Tier " .. pact.tier .. " is ready to claim"),
+            desc = "Claim them in the Book of Grudges: gold and items come by mail, honor at once.",
+            priority = 80,
+            buttons = {
+                { "Blood Pact", function() UI.ShowSection("pact", 1) end },
+                { "Claim all", function() if UI.PactClaimAll then UI.PactClaimAll() end end },
+            },
+        }
+    end
+    if not pact.running or pact.tier >= pact.tierCount then
+        return nil
+    end
+    local into = pact.marks - pact.tier * pact.marksPerTier
+    return {
+        kicker = "BLOOD PACT",
+        painting = "WarlockCurses",
+        icon = "Interface\\Icons\\Spell_Shadow_DeathPact",
+        chip = "Tier " .. pact.tier,
+        title = UI.FormatNumber(pact.marksPerTier - into) .. " Marks to tier " .. (pact.tier + 1),
+        desc = "Contracts, player kills and Killing Field places fill the Pact.",
+        priority = 20,
+        buttons = { { "Blood Pact", function() UI.ShowSection("pact", 1) end } },
+    }
+end
+
+local function ContractsCard(contracts)
+    if not contracts or not contracts.contracts then
+        return nil
+    end
+    local open, lines, marks = 0, {}, 0
+    for _, c in ipairs(contracts.contracts) do
+        if not c.done then
+            open = open + 1
+            marks = marks + (c.marks or 0)
+            table.insert(lines, c.text .. " (" .. c.progress .. "/" .. c.target .. ")")
+        end
+    end
+    if open == 0 then
+        return nil
+    end
+    return {
+        kicker = "CONTRACTS",
+        painting = "HunterSurvival",
+        icon = "Interface\\Icons\\INV_Scroll_05",
+        chip = "+" .. marks .. " Marks",
+        chipColor = { 0.2, 1, 0.2 },
+        title = open .. (open > 1 and " contracts" or " contract") .. " left today",
+        desc = table.concat(lines, "\n"),
+        priority = contracts.running and 45 or 5,
+        buttons = { { "Contracts", function() UI.ShowSection("contracts", 1) end } },
+    }
+end
+
 local function IdleCard()
     return {
         kicker = "CHAOS",
@@ -284,8 +350,8 @@ function Rebuild()
     local bz, ks = UI.data.bloodzone, UI.data.killstreak
     cards = {}
     -- Each builder may return nil (ipairs would stop there).
-    local builders = { BloodZoneCard, HuntCard, StreakCard, RestedCard }
-    local inputs = { bz, ks, ks, ks }
+    local builders = { BloodZoneCard, HuntCard, StreakCard, RestedCard, PactCard, ContractsCard }
+    local inputs = { bz, ks, ks, ks, UI.data.pact, UI.data.contracts }
     for i, build in ipairs(builders) do
         local c = build(inputs[i])
         if c then

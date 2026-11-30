@@ -38,6 +38,16 @@ local ChatUtils = require("chat_utils")
 local PvpTracker = require("pvp_tracker")
 local PvpXp = require("pvp_xp")
 
+-- Optional: with the Blood Zone (FFA inside it) the Hunt target can
+-- also be someone of your own faction who is in the zone.
+local BloodZone = nil
+do
+    local ok, mod = pcall(require, "bloodzone")
+    if ok and type(mod) == "table" then
+        BloodZone = mod
+    end
+end
+
 -- ALE event IDs (modules/mod-ale/src/LuaEngine/Hooks.h)
 local PLAYER_EVENT_ON_LEVEL_CHANGE = 13
 local PLAYER_EVENT_ON_UPDATE_ZONE  = 27
@@ -125,17 +135,21 @@ local function TimeLeft(endsAt)
 end
 
 -- The online player (not you) with the biggest streak whose
--- kill would count for you (level-gap rules). nil when nobody
--- has a streak.
+-- kill would count for you (level-gap rules) and whom you can
+-- attack: on a PvP realm that's the other faction, or anyone inside
+-- the (free-for-all) Blood Zone. nil when nobody has a streak.
 local function BestStreakTarget(player)
     local myGuid = player:GetGUIDLow()
     local myLevel = player:GetLevel()
+    local myTeam = player:GetTeam()
+    local bz = BloodZone and BloodZone.GetCurrent()
     local best = nil
     for _, other in ipairs(GetPlayersInWorld() or {}) do
         if other:GetGUIDLow() ~= myGuid then
             local stats = PvpTracker.GetStats(other)
             local rule = PvpTracker.GetGapRule(myLevel - other:GetLevel())
-            if stats and stats.streak > 0 and rule and rule.countsKill
+            local attackable = other:GetTeam() ~= myTeam or (bz ~= nil and other:GetZoneId() == bz.zoneId)
+            if attackable and stats and stats.streak > 0 and rule and rule.countsKill
                 and (not best or stats.streak > best.streak) then
                 best = { name = other:GetName(), streak = stats.streak, zone = ChatUtils.GetZoneName(other) }
             end
