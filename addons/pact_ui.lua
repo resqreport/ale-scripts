@@ -2,10 +2,10 @@
 -- BLOOD PACT + CONTRACTS UI (AIO addon, client side)
 --
 --   The Pact band      along the bottom of the Book of Grudges, on
---                      every page: the past 5 tiers (claimed = grey
+--                      every page: the past 4 tiers (claimed = grey
 --                      with a tick, unclaimed = glowing, click to
 --                      claim), the tier you're working on, the next
---                      5 (big rewards have a shield), and a bar of
+--                      4 (big rewards have a shield), and a bar of
 --                      Marks of Blood to the next tier.
 --   Blood Pact         section: the season card and all 30 tiers,
 --                      "Claim all".
@@ -174,7 +174,7 @@ local function TierSlot(parent, size, labelBelow)
     s.tick:SetTexture(TICK)
     s.tick:SetWidth(size * 0.55)
     s.tick:SetHeight(size * 0.55)
-    s.tick:SetPoint("BOTTOMRIGHT", s.icon, "BOTTOMRIGHT", 2, -2)
+    s.tick:SetPoint("BOTTOMRIGHT", s.icon, "BOTTOMRIGHT", 1, 1)     -- inside the icon, clear of the number
     s.tick:Hide()
 
     s.shield = s.icon:CreateTexture(nil, "OVERLAY")
@@ -251,22 +251,26 @@ end
 --           640 / 1,000  (a red track through the rewards)
 --
 -- Dark painted background like the card banners, gold trim; a
--- thick red track through 11 reward nodes filled to where you are
+-- thick red track through 9 reward nodes filled to where you are
 -- (spark at its tip); the tier you're working on is bigger and
--- pulses. At the start it shows tiers 1-11, later the past 5, the
--- current and the next 5.
+-- pulses. At the start it shows tiers 1-9, later the past 4, the
+-- current and the next 4.
 -- ---------------------------------------------------------
 
 local band = UI.footer
 local bandParts = nil
 local PactTooltip            -- defined with the Blood Pact section below
 
-local NODES = 11
+-- Tiers on the track: the past 4, the current, the next 4. Nine keep
+-- the slots ~48 px apart, room for the "Tier N" label (2026-12-01).
+local NODES = 9
 
 if band then
     local width = UI.FOOTER_WIDTH or 726
     local height = band:GetHeight() > 0 and band:GetHeight() or 76
-    local LEFT_W, RIGHT_W = 150, 118
+    -- The left column holds "Tier 30" (huge font) and "1,000 / 1,000 Marks"
+    -- next to the 46 px emblem: ~95 px of text from x = 66.
+    local LEFT_W, RIGHT_W = 176, 118
     local x0 = LEFT_W + 22                       -- first node centre
     local x1 = width - RIGHT_W - 22              -- last node centre
     local spacing = (x1 - x0) / (NODES - 1)
@@ -433,9 +437,9 @@ local function DrawBand()
     p.marks:SetText(done and "All tiers reached"
         or (UI.FormatNumber(into) .. " / " .. UI.FormatNumber(per) .. " Marks"))
 
-    -- Which 11 tiers: the past 5, the current, the next 5 (shifted at
+    -- Which tiers: the past few, the current, the next few (shifted at
     -- the start and the end so the track is always full).
-    local first = math.max(1, math.min(working - 5, pact.tierCount - NODES + 1))
+    local first = math.max(1, math.min(working - math.floor(NODES / 2), pact.tierCount - NODES + 1))
     for i = 1, NODES do
         local n = first + i - 1
         local node = p.nodes[i]
@@ -797,6 +801,7 @@ local contractCards, contractBars = {}, {}
 for i = 1, 3 do
     local card = UI.Card(cp, PAD, TOP - 24 - (i - 1) * (CONTRACT_H + 8), W, CONTRACT_H, 48, false)
     contractBars[i] = UI.ProgressBar(card.body, 2, -20, W - 28, 14)
+    card.descLines = 1                -- the bar starts 20 px into the body
     contractCards[i] = card
 end
 

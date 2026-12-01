@@ -16,6 +16,8 @@
 --   local section = ChaosUI.AddSection({
 --       key = "killstreak", title = "Rampage", icon = path,
 --       order = 20, tab = 1,                       -- bottom tab
+--       barOrder = 150,                            -- Chaos bar slot (optional;
+--                                                  -- default tab*100+order)
 --       art = "WarriorArms",                       -- TalentTab.dbc painting
 --       pages = { "Rampage", "Blessings of Carnage" },
 --       pageIcons = { path, path },                -- icons in the list
@@ -66,6 +68,7 @@ local CONTENT_H = HEIGHT - 19 - 20 - FOOTER_H     -- categories: 19 from the top
 
 UI.CONTENT_WIDTH = CONTENT_W
 UI.CONTENT_HEIGHT = CONTENT_H
+local CLIP_INSET = 4                   -- the content panel's border
 
 -- ---------------------------------------------------------
 -- The frame (AchievementFrame)
@@ -82,7 +85,10 @@ frame:SetMovable(true)
 frame:SetClampedToScreen(true)
 frame:RegisterForDrag("LeftButton")
 frame:SetScript("OnDragStart", frame.StartMoving)
-frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
+frame:SetScript("OnDragStop", function(self)
+    self:StopMovingOrSizing()
+    UI.SnapAllButtons()                  -- a new place rounds differently: labels back on whole pixels
+end)
 frame:SetBackdrop({
     edgeFile = A .. "UI-Achievement-WoodBorder", tile = true, tileSize = 32, edgeSize = 64,
     insets = { left = 5, right = 5, top = 5, bottom = 5 },
@@ -154,7 +160,10 @@ header:SetPoint("BOTTOMLEFT", frame, "TOPLEFT", 26, -39)
 header:EnableMouse(true)
 header:RegisterForDrag("LeftButton")
 header:SetScript("OnDragStart", function() frame:StartMoving() end)
-header:SetScript("OnDragStop", function() frame:StopMovingOrSizing() end)
+header:SetScript("OnDragStop", function()
+    frame:StopMovingOrSizing()
+    UI.SnapAllButtons()
+end)
 
 local headerLeft = Tex(header, "BACKGROUND", A .. "UI-Achievement-Header", 512, 106)
 headerLeft:SetPoint("BOTTOMLEFT", header, "BOTTOMLEFT", 0, 0)
@@ -504,13 +513,44 @@ local function MarkSelection()
     end
 end
 
+-- Keep a page's corner where the pages were built for (see
+-- AddSection); set every time it shows, as the client may only know
+-- the scroll range once the frames have a size.
+local function PlacePage(page)
+    local clip = page.clip
+    if clip.UpdateScrollChildRect then
+        clip:UpdateScrollChildRect()
+    end
+    clip:SetHorizontalScroll(CLIP_INSET)
+    clip:SetVerticalScroll(20 + CLIP_INSET)
+end
+
+local DebugCheckSoon        -- defined with /grudges below
+
+-- Button labels on whole pixels once a page has its final layout
+-- (next frame), see ChaosUI.SnapButtonText.
+local snapWait = CreateFrame("Frame")
+snapWait:Hide()
+snapWait:SetScript("OnUpdate", function(self)
+    self:Hide()
+    UI.SnapAllButtons()
+end)
+local function SnapSoon()
+    snapWait:Show()
+end
+
 local function ShowCurrent()
     LayoutCategories()
     for _, s in ipairs(sections) do
         local active = s.key == current.key
         if active then s.bg:Show() else s.bg:Hide() end
         for p, page in ipairs(s.pages) do
-            if active and not s.unavailable and p == current.page then page:Show() else page:Hide() end
+            if active and not s.unavailable and p == current.page then
+                page:Show()
+                PlacePage(page)
+            else
+                page:Hide()
+            end
         end
     end
     local s = byKey[current.key]
@@ -524,6 +564,8 @@ local function ShowCurrent()
     for _, sec in ipairs(sections) do
         sec.barButton:SetActive(frame:IsShown() and sec.key == current.key)
     end
+    DebugCheckSoon()
+    SnapSoon()
 end
 
 function Select(key, page)
@@ -609,7 +651,11 @@ local toggleButton = CreateFrame("Button", "ChaosBookToggleButton", UIParent)
 toggleButton:Hide()
 toggleButton:SetScript("OnClick", function() ToggleMain() end)
 
+-- Only while J is free: a player who bound J to something keeps it
+-- (told once in chat; /grudges or the minimap button open the book).
 local bindOwner = CreateFrame("Frame")
+local toldKeyTaken = false
+UI.toggleKey = nil                     -- the key that opens the book, if any
 local function ApplyBinding()
     if InCombatLockdown() then
         bindOwner:RegisterEvent("PLAYER_REGEN_ENABLED")
@@ -617,7 +663,18 @@ local function ApplyBinding()
     end
     bindOwner:UnregisterEvent("PLAYER_REGEN_ENABLED")
     ClearOverrideBindings(bindOwner)
-    SetOverrideBindingClick(bindOwner, false, TOGGLE_KEY, "ChaosBookToggleButton")
+    local taken = GetBindingAction(TOGGLE_KEY)
+    if taken == nil or taken == "" then
+        SetOverrideBindingClick(bindOwner, false, TOGGLE_KEY, "ChaosBookToggleButton")
+        UI.toggleKey = TOGGLE_KEY
+    else
+        UI.toggleKey = nil
+        if not toldKeyTaken then
+            toldKeyTaken = true
+            DEFAULT_CHAT_FRAME:AddMessage("|cffa335ee[Book of Grudges]|r " .. TOGGLE_KEY .. " is bound to "
+                .. taken .. ", so it stays that way. Open the book with the minimap button or /grudges.")
+        end
+    end
 end
 bindOwner:SetScript("OnEvent", ApplyBinding)
 ApplyBinding()
@@ -627,7 +684,7 @@ ApplyBinding()
 -- ---------------------------------------------------------
 
 local function MainTooltip()
-    GameTooltip:AddDoubleLine(TITLE, TOGGLE_KEY, UI.PURPLE[1], UI.PURPLE[2], UI.PURPLE[3], 1, 0.82, 0)
+    GameTooltip:AddDoubleLine(TITLE, UI.toggleKey or "/grudges", UI.PURPLE[1], UI.PURPLE[2], UI.PURPLE[3], 1, 0.82, 0)
     for _, s in ipairs(sections) do
         if s.tooltip then
             GameTooltip:AddLine(" ")
@@ -677,6 +734,7 @@ function UI.AddSection(def)
         icon = def.icon,
         order = def.order or 100,
         tab = def.tab or 1,
+        barOrder = def.barOrder,
         pageNames = def.pages or { def.title },
         pageIcons = def.pageIcons or {},
         tooltip = def.tooltip,
@@ -701,12 +759,21 @@ function UI.AddSection(def)
     s.bg:Hide()
 
     -- Pages start 20 px above the content: their y = -34 leaves
-    -- a 14 px margin.
+    -- a 14 px margin. Each page sits in a ScrollFrame that covers
+    -- the inside of the content panel: in 3.3.5 only a ScrollFrame
+    -- clips, so anything too big is cut at the panel's edge instead
+    -- of being drawn over the window. The scroll offsets put the
+    -- page's corner where it always was (4 px left of and 24 px above
+    -- the clip area).
     for i = 1, #s.pageNames do
-        local page = CreateFrame("Frame", nil, s.bg)
-        page:SetPoint("TOPLEFT", content, "TOPLEFT", 0, 20)
+        local clip = CreateFrame("ScrollFrame", nil, s.bg)
+        clip:SetPoint("TOPLEFT", content, "TOPLEFT", CLIP_INSET, -CLIP_INSET)
+        clip:SetPoint("BOTTOMRIGHT", content, "BOTTOMRIGHT", -CLIP_INSET, CLIP_INSET)
+        local page = CreateFrame("Frame", nil, clip)
         page:SetWidth(CONTENT_W)
         page:SetHeight(CONTENT_H + 20)
+        clip:SetScrollChild(page)
+        page.clip = clip
         page:Hide()
         s.pages[i] = page
     end
@@ -746,7 +813,7 @@ function UI.AddSection(def)
 
     -- Shortcut on the Chaos bar: opens the window here, or closes
     -- it when it is already showing this section.
-    s.barButton = UI.AddBarButton(s.tab * 100 + s.order, s.icon, function()
+    s.barButton = UI.AddBarButton(s.barOrder or (s.tab * 100 + s.order), s.icon, function()
         if s.tooltip then
             s.tooltip()
         else
@@ -787,4 +854,204 @@ end
 
 for i, b in ipairs(tabs) do
     b:SetSelected(i == currentTab)
+end
+
+-- ---------------------------------------------------------
+-- /grudges debug: a layout check for the open page.
+--   /grudges debug   on/off: outline every card (green = fine,
+--                    red = a problem) and re-check every page you open
+--   /grudges check   check the open page once
+-- It reports in chat: text or buttons that stick out of their card
+-- or out of the page, and card text cut to fit (shown in full on
+-- hover, so that's a note, not an error).
+-- ---------------------------------------------------------
+
+local debugOn = false
+local DEBUG_SLACK = 2                 -- px of rounding we ignore
+
+local function Say(msg)
+    DEFAULT_CHAT_FRAME:AddMessage("|cffa335ee[Grudges debug]|r " .. msg)
+end
+
+local function Bounds(f)
+    local l, r, t, b = f:GetLeft(), f:GetRight(), f:GetTop(), f:GetBottom()
+    if l and r and t and b then
+        return { l = l, r = r, t = t, b = b }
+    end
+end
+
+-- How far f sticks out of box (0 = inside).
+local function Outside(f, box)
+    local m = Bounds(f)
+    if not m or not box then
+        return 0
+    end
+    return math.max(box.l - m.l, m.r - box.r, m.t - box.t, box.b - m.b, 0)
+end
+
+local function Plain(text)
+    text = (text or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", "(icon)"):gsub("\n", " ")
+    if #text > 40 then
+        text = text:sub(1, 38) .. "..."
+    end
+    return text
+end
+
+local function Name(r)
+    local kind = r.GetObjectType and r:GetObjectType() or "?"
+    local text = r.GetText and r:GetText()
+    if text and text ~= "" then
+        return (kind == "FontString" and "text" or kind:lower()) .. ' "' .. Plain(text) .. '"'
+    end
+    return kind:lower()
+end
+
+local function CardEdge(card, bad)
+    if not card.debugEdge then
+        local e = CreateFrame("Frame", nil, card)
+        e:SetAllPoints(card)
+        e:SetFrameLevel(card:GetFrameLevel() + 20)
+        e:SetBackdrop({ edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", edgeSize = 12 })
+        card.debugEdge = e
+    end
+    if bad then
+        card.debugEdge:SetBackdropBorderColor(1, 0.1, 0.1, 1)
+    else
+        card.debugEdge:SetBackdropBorderColor(0.1, 1, 0.1, 1)
+    end
+    card.debugEdge:Show()
+end
+
+local function CheckOpenPage(verbose)
+    local s = byKey[current.key]
+    local page = s and not s.unavailable and s.pages[current.page]
+    if not frame:IsShown() or not page then
+        if verbose then Say("Open a page of the Book of Grudges first.") end
+        return
+    end
+    local pageBox = Bounds(page.clip)
+    local ppu, res = UI.PixelsPerUnit(frame)
+    Say(string.format("screen %s, %s screen px per unit", res ~= "" and res or "?",
+        ppu and string.format("%.3f", ppu) or "?"))
+    local where = s.title .. (#s.pageNames > 1 and (" / " .. s.pageNames[current.page]) or "")
+    local problems, notes = 0, 0
+    local badCards = {}
+
+    -- Walk everything shown on the page; the box is the nearest card
+    -- (or the page itself).
+    local function Visit(f, box, card)
+        if f.isCard then
+            box, card = Bounds(f), f
+        elseif f.isBox or (f.GetBackdrop and f:GetBackdrop()) then
+            box = Bounds(f) or box        -- a bordered box inside a card (a writ, a row)
+        end
+        if f.GetRegions then
+            for _, r in ipairs({ f:GetRegions() }) do
+                if r:IsShown() and r:GetObjectType() == "FontString" and (r:GetText() or "") ~= "" then
+                    local out = Outside(r, box)
+                    if out > DEBUG_SLACK then
+                        problems = problems + 1
+                        if card then badCards[card] = true end
+                        Say(string.format("|cffff4040%s sticks out by %d px|r (%s)", Name(r), out,
+                            card and ("card \"" .. Plain(card.title:GetText()) .. "\"") or "page"))
+                    end
+                end
+            end
+        end
+        for _, child in ipairs({ f:GetChildren() }) do
+            if child:IsShown() and child ~= f.debugEdge then
+                if child:GetObjectType() == "Button" or child:GetObjectType() == "EditBox" then
+                    local out = Outside(child, box)
+                    if out > DEBUG_SLACK then
+                        problems = problems + 1
+                        if card then badCards[card] = true end
+                        Say(string.format("|cffff4040%s sticks out by %d px|r (%s)", Name(child), out,
+                            card and ("card \"" .. Plain(card.title:GetText()) .. "\"") or "page"))
+                    end
+                end
+                Visit(child, box, card)
+            end
+        end
+    end
+    Visit(page, pageBox, nil)
+
+    -- Cards: anything cut to fit (fine, it's on hover), and the
+    -- card itself leaving the page.
+    local function OnPage(f)
+        while f do
+            if f == page then return true end
+            f = f:GetParent()
+        end
+        return false
+    end
+    for _, card in ipairs(UI.allCards) do
+        if card:IsVisible() and OnPage(card) then
+            local out = Outside(card, pageBox)
+            if out > DEBUG_SLACK then
+                problems = problems + 1
+                badCards[card] = true
+                Say(string.format("|cffff4040card \"%s\" is %d px outside the page|r", Plain(card.title:GetText()), out))
+            end
+            if card.titleCut then
+                notes = notes + 1
+                Say(string.format("note: card \"%s\": title cut to 2 lines (full on hover)", Plain(card.title:GetText())))
+            end
+            if card.descCut then
+                notes = notes + 1
+                Say(string.format("note: card \"%s\": description cut to %d lines (full on hover)",
+                    Plain(card.title:GetText()), card.descLinesShown or 0))
+            end
+            if debugOn then
+                CardEdge(card, badCards[card])
+            end
+        end
+    end
+
+    if problems == 0 then
+        Say(string.format("|cff40ff40%s: everything fits.|r%s", where,
+            notes > 0 and (" " .. notes .. " note(s) above.") or ""))
+    else
+        Say(string.format("|cffff4040%s: %d problem(s).|r Please send a screenshot.", where, problems))
+    end
+end
+
+-- Check a moment after a page opens, once its frames have positions.
+local checkWait = CreateFrame("Frame")
+checkWait:Hide()
+checkWait:SetScript("OnUpdate", function(self, delta)
+    self.left = (self.left or 0) - delta
+    if self.left <= 0 then
+        self:Hide()
+        CheckOpenPage(false)
+    end
+end)
+
+function DebugCheckSoon()
+    if debugOn then
+        checkWait.left = 0.3
+        checkWait:Show()
+    end
+end
+
+SLASH_CHAOSGRUDGES1 = "/grudges"
+SlashCmdList["CHAOSGRUDGES"] = function(msg)
+    msg = (msg or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+    if msg == "debug" then
+        debugOn = not debugOn
+        Say(debugOn and "on: every page you open is checked; cards are outlined." or "off.")
+        for _, card in ipairs(UI.allCards) do
+            if card.debugEdge and not debugOn then card.debugEdge:Hide() end
+        end
+        if debugOn then CheckOpenPage(true) end
+    elseif msg == "check" then
+        CheckOpenPage(true)
+    elseif msg == "" then
+        ToggleMain()
+    else
+        Say("/grudges - open or close the Book of Grudges")
+        Say("/grudges debug - outline cards and check every page you open (again to switch off)")
+        Say("/grudges check - check the open page once")
+        Say("It checks that text and buttons stay inside their boxes. Spacing, lines and how it looks still "
+            .. "need your eyes.")
+    end
 end

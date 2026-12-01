@@ -67,6 +67,8 @@ end
 local Pact = require("pact")
 local PvpTracker = require("pvp_tracker")
 local BloodZone = require("bloodzone")
+-- Reward pop-ups for players with AIO (optional; chat otherwise).
+local okToast, Toast = pcall(require, "chaos_toast")
 
 local AIO = nil
 do
@@ -186,9 +188,11 @@ local function SaveAccount(accountId, acc)
                 INSERT INTO %s (account_id, day, slot, template_id, progress, done_at)
                 VALUES (%u, '%s', %u, %u, %u, %s) AS new
                 ON DUPLICATE KEY UPDATE template_id = new.template_id, progress = new.progress,
-                    done_at = IF(new.done_at IS NULL, NULL, COALESCE(done_at, new.done_at))
+                    done_at = IF(new.done_at IS NULL, NULL, COALESCE(%s.done_at, new.done_at))
             ]], CONFIG.CONTRACT_TABLE, accountId, acc.day, slot, c.templateId, c.progress,
-                c.done and "NOW()" or "NULL"))
+                c.done and "NOW()" or "NULL", CONFIG.CONTRACT_TABLE))
+            -- (the existing row's done_at must be qualified: next to the
+            -- "new" row alias a bare done_at is ambiguous, errno 1052)
         end
     end
 end
@@ -309,11 +313,32 @@ end
 local function Complete(accountId, acc, slot, c, t, player)
     c.done = true
     c.dirty = true
+    -- Every online character of the account: a reward toast (with AIO),
+    -- else the chat line. Gold and honor are only for the character
+    -- that finished it, so only their toast shows them.
+    local allToasted = true
     for _, p in ipairs(PlayersOf(accountId)) do
-        p:SendBroadcastMessage(string.format("%sContract done:|r %s", CONFIG.COLOR, t.text))
+        local rewards = {}
+        if t.marks > 0 and Pact.IsRunning() then table.insert(rewards, { kind = "marks", amount = t.marks }) end
+        if player and p:GetGUIDLow() == player:GetGUIDLow() then
+            if t.gold > 0 then table.insert(rewards, { kind = "gold", amount = t.gold }) end
+            if t.honor > 0 then table.insert(rewards, { kind = "honor", amount = t.honor }) end
+        end
+        local toasted = okToast and Toast.Send(p, {
+            kicker = "CONTRACT DONE",
+            title = t.text,
+            icon = (type(t.icon) == "string" and t.icon:find("^Interface")) and t.icon
+                or "Interface\\Icons\\INV_Scroll_05",
+            rewards = rewards,
+            section = "contracts", page = 1,
+        })
+        if not toasted then
+            allToasted = false
+            p:SendBroadcastMessage(string.format("%sContract done:|r %s", CONFIG.COLOR, t.text))
+        end
     end
     if t.marks > 0 then
-        Pact.AddMarksToAccount(accountId, t.marks, "contract")
+        Pact.AddMarksToAccount(accountId, t.marks, "contract", allToasted)
     end
     -- Gold and honor go to the character that finished it.
     if player and player:IsInWorld() then

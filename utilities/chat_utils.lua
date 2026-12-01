@@ -326,16 +326,18 @@ end
 -- Send a system line (yellow, colour codes allowed) to every
 -- player in the world. Unlike SendWorldMessage it has no
 -- "[SERVER]" prefix. Meant for rare events, not spam.
+-- exceptGuid (optional, low guid): skip that player, e.g. the one
+-- who already got the news as a toast.
 -- ---------------------------------------------------------
 
-function ChatUtils.SendToAll(text)
+function ChatUtils.SendToAll(text, exceptGuid)
 
     if type(text) ~= "string" or text == "" then
         return
     end
 
     for _, player in ipairs(GetPlayersInWorld() or {}) do
-        if player:IsInWorld() then
+        if player:IsInWorld() and player:GetGUIDLow() ~= exceptGuid then
             player:SendBroadcastMessage(text)
         end
     end

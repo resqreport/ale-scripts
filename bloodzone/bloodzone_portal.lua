@@ -294,6 +294,22 @@ end
 
 local handlers = AIO.AddHandlers("BloodZonePortal", {})
 
+-- The client asks for its portal state when it has none (the portal
+-- buttons show the price only once it has arrived). At most every 2 s.
+local lastRefresh = {}
+function handlers.Refresh(player)
+    if not player then
+        return
+    end
+    local guidLow = player:GetGUIDLow()
+    local now = os.clock()
+    if lastRefresh[guidLow] and now - lastRefresh[guidLow] < 2 then
+        return
+    end
+    lastRefresh[guidLow] = now
+    PushState(player)
+end
+
 function handlers.Open(player)
     if not player then
         return

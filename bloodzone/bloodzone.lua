@@ -47,6 +47,8 @@
 -- =========================================================
 
 local ChatUtils = require("chat_utils")
+-- Reward pop-ups for players with AIO (optional; chat otherwise).
+local okToast, Toast = pcall(require, "chaos_toast")
 local PvpXp = require("pvp_xp")
 local PvpTracker = require("pvp_tracker")
 
@@ -767,8 +769,10 @@ local function GiveReward(zone, position, entry, reward)
         else
             WorldDBExecute(string.format([[
                 INSERT INTO %s (realm_id, character_guid, honor) VALUES (%u, %u, %u) AS new
-                ON DUPLICATE KEY UPDATE honor = honor + new.honor
-            ]], CONFIG.PENDING_HONOR_TABLE, CONFIG.REALM_ID, entry.guid, reward.honor))
+                ON DUPLICATE KEY UPDATE honor = %s.honor + new.honor
+            ]], CONFIG.PENDING_HONOR_TABLE, CONFIG.REALM_ID, entry.guid, reward.honor, CONFIG.PENDING_HONOR_TABLE))
+            -- (the stored honor must be qualified: next to the "new" row
+            -- alias a bare honor is ambiguous, errno 1052)
         end
     end
 
@@ -807,8 +811,25 @@ local function GiveReward(zone, position, entry, reward)
         table.concat(itemText, ",")))
 
     if online then
-        player:SendBroadcastMessage(CONFIG.ANNOUNCE_COLOR .. Fill(
-            "Blood Zone {zone}: you finished {place} with {kills} kills. Check your mailbox.", values) .. "|r")
+        -- A reward toast (with AIO), else the chat line.
+        local rewards = {}
+        if reward.gold > 0 then table.insert(rewards, { kind = "gold", amount = reward.gold }) end
+        if reward.honor > 0 then table.insert(rewards, { kind = "honor", amount = reward.honor }) end
+        for _, item in ipairs(reward.items) do
+            table.insert(rewards, { kind = "item", entry = item.entry, count = item.count })
+        end
+        local toasted = okToast and Toast.Send(player, {
+            kicker = "THE KILLING FIELD",
+            title = reward.place > 0 and (placeName:gsub("^%l", string.upper) .. " in " .. zone.name)
+                or (entry.kills .. " kills in " .. zone.name),
+            icon = (zone.icon and zone.icon ~= "") and zone.icon or "Interface\\Icons\\Spell_Deathknight_BloodPresence",
+            rewards = rewards,
+            section = "bloodzone", page = 3,
+        })
+        if not toasted then
+            player:SendBroadcastMessage(CONFIG.ANNOUNCE_COLOR .. Fill(
+                "Blood Zone {zone}: you finished {place} with {kills} kills. Check your mailbox.", values) .. "|r")
+        end
     end
 end
 

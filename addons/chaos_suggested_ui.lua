@@ -85,6 +85,126 @@ local small = {
 }
 
 -- ---------------------------------------------------------
+-- The bounty board bar: an achievement-style row under the cards,
+-- a shortcut to Most Wanted (what's on the board, the biggest head,
+-- what you'd get). Click = open Most Wanted.
+-- ---------------------------------------------------------
+
+local BAR_H = 58                         -- the map controls (48) + 5 px above and below
+local boardBar = CreateFrame("Button", nil, page)
+boardBar:SetPoint("TOPLEFT", page, "TOPLEFT", PAD, smallY - SMALL_H - SMALL_GAP)
+boardBar:SetWidth(W)
+boardBar:SetHeight(BAR_H)
+boardBar:SetBackdrop({
+    edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", tile = true, tileSize = 16, edgeSize = 14,
+    insets = { left = 4, right = 4, top = 4, bottom = 4 },
+})
+boardBar:SetBackdropBorderColor(1, 0.82, 0, 0.7)
+do
+    -- The achievement row's own background, cropped like Blizzard
+    -- (AchievementButton: bottom of the 256 px texture).
+    local bg = boardBar:CreateTexture(nil, "BACKGROUND")
+    bg:SetTexture("Interface\\AchievementFrame\\UI-Achievement-Parchment-Horizontal")
+    bg:SetPoint("TOPLEFT", boardBar, "TOPLEFT", 4, -4)
+    bg:SetPoint("BOTTOMRIGHT", boardBar, "BOTTOMRIGHT", -4, 4)
+    bg:SetTexCoord(0, 1, 1 - (BAR_H - 8) / 256, 1)
+    bg:SetVertexColor(0.55, 0.45, 0.4)
+    local hl = boardBar:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetTexture("Interface\\AchievementFrame\\UI-Achievement-Parchment-Highlight")
+    hl:SetBlendMode("ADD")
+    hl:SetAllPoints(bg)
+    hl:SetVertexColor(1, 0.82, 0.4, 0.6)
+end
+boardBar.icon = UI.Icon(boardBar, 40, "Interface\\Icons\\Ability_Hunter_MarkedForDeath")
+boardBar.icon:SetPoint("LEFT", boardBar, "LEFT", 10, 0)
+-- Two single lines of text (fixed width and height: a longer line is
+-- cut with "..." instead of wrapping out of the bar); the details are
+-- in the tooltip. Right side: one button and the arrow.
+local BAR_TEXT_W = W - (10 + 40 + 10) - (8 + 28 + 6 + UI.MAP_CONTROLS_W + 6)
+boardBar.title = boardBar:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+boardBar.title:SetPoint("TOPLEFT", boardBar.icon, "TOPRIGHT", 10, -4)
+boardBar.title:SetWidth(BAR_TEXT_W)
+boardBar.title:SetHeight(14)
+boardBar.title:SetJustifyH("LEFT")
+boardBar.sub = boardBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+boardBar.sub:SetPoint("TOPLEFT", boardBar.title, "BOTTOMLEFT", 0, -4)
+boardBar.sub:SetWidth(BAR_TEXT_W)
+boardBar.sub:SetHeight(14)
+boardBar.sub:SetJustifyH("LEFT")
+boardBar.arrow = boardBar:CreateTexture(nil, "OVERLAY")
+boardBar.arrow:SetTexture("Interface\\Buttons\\UI-SpellbookIcon-NextPage-Up")
+boardBar.arrow:SetWidth(28)
+boardBar.arrow:SetHeight(28)
+boardBar.arrow:SetPoint("RIGHT", boardBar, "RIGHT", -8, 0)
+-- The same map controls as the Wanted page: "Show on map" checkbox and
+-- "Open map" under it (user, 2026-12-01).
+boardBar.map = UI.MapControls(boardBar, "ChaosCallToArmsMapCheck")
+boardBar.map:SetPoint("BOTTOMRIGHT", boardBar.arrow, "BOTTOMLEFT", -6, -10)   -- centred: 5 px above and below
+boardBar.map:Hide()
+boardBar:SetScript("OnClick", function()
+    PlaySound("igMainMenuOptionCheckBoxOn")
+    UI.ShowSection("bounty", 1)
+end)
+boardBar:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:AddLine("Most Wanted", 1, 0.82, 0)
+    local posters = UI.data.bounty and UI.data.bounty.posters or {}
+    for _, t in ipairs(posters) do
+        local right = UI.Gold(t.gold) .. (t.marks > 0 and (" + " .. t.marks .. " Marks") or "")
+        local left = t.name
+        if t.you then
+            left = "|cffff4040" .. t.name .. " (you)|r"
+        elseif t.collectable then
+            left = t.name .. "  |cff40ff40you'd get " .. UI.Gold(t.yourGold)
+                .. (t.yourMarks > 0 and (" + " .. t.yourMarks .. " Marks") or "") .. "|r"
+        end
+        GameTooltip:AddDoubleLine(left, right, 1, 1, 1, 1, 0.82, 0)
+    end
+    if #posters == 0 then
+        GameTooltip:AddLine("Nobody is wanted right now.", 0.7, 0.7, 0.7)
+    end
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine("Click: open Most Wanted", 0.7, 0.7, 0.7)
+    GameTooltip:Show()
+end)
+boardBar:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+local function DrawBoardBar()
+    local bounty = UI.data.bounty
+    local posters = bounty and bounty.posters or {}
+    boardBar.map:Hide()
+    if #posters == 0 then
+        boardBar.title:SetText("Most Wanted: no heads on the board. Yet.")
+        boardBar.sub:SetText("A 5-kill streak puts a price on a head. Or sign a writ.")
+        return
+    end
+    boardBar.title:SetText(string.format("Most Wanted: %d %s on the board", #posters, #posters == 1 and "head" or "heads"))
+    -- One line: your own price first, else what you'd get, else the biggest.
+    local mine, best = nil, nil
+    for _, t in ipairs(posters) do
+        if t.you then mine = t end
+        if t.collectable and (not best or t.yourGold > best.yourGold) then best = t end
+    end
+    if mine then
+        boardBar.sub:SetText("|cffff4040Price on YOUR head: " .. UI.Gold(mine.gold)
+            .. (mine.marks > 0 and (" + " .. mine.marks .. " Marks") or "") .. "|r")
+    elseif best then
+        boardBar.sub:SetText("You'd get " .. UI.Gold(best.yourGold)
+            .. (best.yourMarks > 0 and (" + " .. best.yourMarks .. " Marks") or "") .. " for " .. best.name)
+    else
+        boardBar.sub:SetText("Biggest: " .. posters[1].name .. ", " .. UI.Gold(posters[1].gold))
+    end
+    -- The same switch as the Wanted page: every wanted head on the map.
+    if UI.SetWantedOnMap then
+        boardBar.map:Show()
+        boardBar.map:Refresh()
+    end
+end
+if UI.OnWantedOnMap then
+    table.insert(UI.OnWantedOnMap, function() DrawBoardBar() end)   -- switch flipped on the Wanted page or map
+end
+
+-- ---------------------------------------------------------
 -- Building the cards from the latest server state
 -- ---------------------------------------------------------
 
@@ -215,7 +335,9 @@ local function HuntCard(ks)
         buttons = {},
     }
     if t.zone then
-        table.insert(c.buttons, { "Show on map", function() UI.ShowZoneOnMap(t.zone) end })
+        table.insert(c.buttons, { "Show on map", function()
+            UI.ShowZoneOnMap(t.zone)
+        end })
     end
     table.insert(c.buttons, { "Blessings", function() UI.ShowSection("killstreak", 2) end })
     return c
@@ -310,12 +432,14 @@ local function ContractsCard(contracts)
     if not contracts or not contracts.contracts then
         return nil
     end
-    local open, lines, marks = 0, {}, 0
+    local open, lines, full, marks = 0, {}, {}, 0
     for _, c in ipairs(contracts.contracts) do
         if not c.done then
             open = open + 1
             marks = marks + (c.marks or 0)
-            table.insert(lines, c.text .. " (" .. c.progress .. "/" .. c.target .. ")")
+            local progress = "|cffffd100" .. c.progress .. "/" .. c.target .. "|r"
+            table.insert(lines, "- " .. c.text .. "  " .. progress)
+            table.insert(full, c.text .. "  " .. progress .. "  |cff40ff40+" .. (c.marks or 0) .. " Marks|r")
         end
     end
     if open == 0 then
@@ -329,10 +453,15 @@ local function ContractsCard(contracts)
         chipColor = { 0.2, 1, 0.2 },
         title = open .. (open > 1 and " contracts" or " contract") .. " left today",
         desc = table.concat(lines, "\n"),
+        tooltip = table.concat(full, "\n"),
         priority = contracts.running and 45 or 5,
         buttons = { { "Contracts", function() UI.ShowSection("contracts", 1) end } },
     }
 end
+
+-- Bounties: the biggest one you can collect, or the one on you.
+-- (Bounties have no card: the Most Wanted bar under the cards is
+-- their one place on this page.)
 
 local function IdleCard()
     return {
@@ -346,7 +475,10 @@ local function IdleCard()
     }
 end
 
+local DrawBoardBarRef = DrawBoardBar
+
 function Rebuild()
+    DrawBoardBarRef()
     local bz, ks = UI.data.bloodzone, UI.data.killstreak
     cards = {}
     -- Each builder may return nil (ipairs would stop there).
@@ -355,13 +487,19 @@ function Rebuild()
     for i, build in ipairs(builders) do
         local c = build(inputs[i])
         if c then
+            c.rank = i
             table.insert(cards, c)
         end
     end
     if #cards == 0 then
         table.insert(cards, IdleCard())
     end
-    table.sort(cards, function(a, b) return a.priority > b.priority end)
+    -- Stable order: equal priorities keep the builders' order (Lua's
+    -- sort is not stable, so ties could swap places on every refresh).
+    table.sort(cards, function(a, b)
+        if a.priority ~= b.priority then return a.priority > b.priority end
+        return (a.rank or 99) < (b.rank or 99)
+    end)
 
     featured = nil
     big:Set(cards[1])

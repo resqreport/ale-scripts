@@ -103,6 +103,7 @@ local milestoneCard = UI.Card(rp, PAD, TOP - 200 - GAP, HALF, 196, 64, false)
 local worthCard = UI.Card(rp, PAD + HALF + GAP, TOP - 200 - GAP, HALF, 196, 64, false)
 
 local bar = UI.ProgressBar(streakCard.body, 2, -36, W - 28, 18)
+streakCard.descLines = 2          -- the bar starts 36 px into the body
 
 -- ---------------------------------------------------------
 -- Blessings of Carnage: total on top, a 2 x 2 grid of bonuses

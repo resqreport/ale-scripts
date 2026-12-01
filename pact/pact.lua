@@ -13,8 +13,8 @@
 -- little from PvP: counted kills and Blood Zone places.
 --
 -- Other scripts: local Pact = require("pact")
---   Pact.AddMarks(player, amount, reason)      online player
---   Pact.AddMarksToAccount(accountId, amount, reason)
+--   Pact.AddMarks(player, amount, reason[, quiet])      online player
+--   Pact.AddMarksToAccount(accountId, amount, reason[, quiet])   quiet = no chat line
 --   Pact.OnAccountChanged(function(accountId) end)
 --
 -- Database: acore_scripts.pact_seasons, pact_tiers, pact_progress,
@@ -46,6 +46,8 @@ local CONFIG = {
 }
 
 local ChatUtils = require("chat_utils")
+-- Reward pop-ups for players with AIO (optional; chat otherwise).
+local okToast, Toast = pcall(require, "chaos_toast")
 local PvpTracker = require("pvp_tracker")
 local BloodZone = require("bloodzone")
 
@@ -251,7 +253,10 @@ end
 -- Marks
 -- ---------------------------------------------------------
 
-function Pact.AddMarksToAccount(accountId, amount, reason)
+-- quiet: no "+N Marks" chat line for the online characters (the
+-- caller showed it another way, e.g. a toast). The tier-reached line
+-- still comes.
+function Pact.AddMarksToAccount(accountId, amount, reason, quiet)
     if not CONFIG.ENABLED or not SeasonRunning() or not accountId or amount <= 0 then
         return
     end
@@ -262,8 +267,10 @@ function Pact.AddMarksToAccount(accountId, amount, reason)
     local after = TierOf(acc.marks)
 
     for _, p in ipairs(PlayersOf(accountId)) do
-        p:SendBroadcastMessage(string.format("%s+%d Marks of Blood|r%s", CONFIG.COLOR, amount,
-            reason and (" (" .. reason .. ")") or ""))
+        if not quiet then
+            p:SendBroadcastMessage(string.format("%s+%d Marks of Blood|r%s", CONFIG.COLOR, amount,
+                reason and (" (" .. reason .. ")") or ""))
+        end
         if after > before then
             p:SendBroadcastMessage(string.format("%sBlood Pact: tier %d reached. Claim it in the Book of Grudges.|r",
                 CONFIG.COLOR, after))
@@ -279,9 +286,9 @@ function Pact.AddMarksToAccount(accountId, amount, reason)
     end
 end
 
-function Pact.AddMarks(player, amount, reason)
+function Pact.AddMarks(player, amount, reason, quiet)
     if player then
-        Pact.AddMarksToAccount(player:GetAccountId(), amount, reason)
+        Pact.AddMarksToAccount(player:GetAccountId(), amount, reason, quiet)
     end
 end
 
@@ -348,8 +355,24 @@ local function Claim(player, tierNumber)
         SendMail(unpack(args))
     end
 
-    player:SendBroadcastMessage(string.format("%sBlood Pact: tier %d claimed (%s).%s|r", CONFIG.COLOR, tierNumber,
-        reward.label, (reward.gold > 0 or #reward.items > 0) and " Check your mailbox." or ""))
+    -- A reward toast (with AIO), else the chat line.
+    local rewards = {}
+    if reward.gold > 0 then table.insert(rewards, { kind = "gold", amount = reward.gold }) end
+    if reward.honor > 0 then table.insert(rewards, { kind = "honor", amount = reward.honor }) end
+    for _, item in ipairs(reward.items) do
+        table.insert(rewards, { kind = "item", entry = item.entry, count = item.count })
+    end
+    local toasted = okToast and Toast.Send(player, {
+        kicker = reward.big and "BLOOD PACT - GREAT REWARD" or "BLOOD PACT",
+        title = "Tier " .. tierNumber .. " claimed",
+        icon = "Interface\\Icons\\Spell_Shadow_DeathPact",
+        rewards = rewards,
+        section = "pact", page = 1,
+    })
+    if not toasted then
+        player:SendBroadcastMessage(string.format("%sBlood Pact: tier %d claimed (%s).%s|r", CONFIG.COLOR, tierNumber,
+            reward.label, (reward.gold > 0 or #reward.items > 0) and " Check your mailbox." or ""))
+    end
     PrintInfo(string.format("[Pact] %s (account %d) claimed tier %d of season %d.", player:GetName(), accountId,
         tierNumber, season.id))
     PushAccount(accountId)

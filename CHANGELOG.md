@@ -1,5 +1,50 @@
 # Changelog
 
+## v1.6.0 (2026-12-01)
+
+> **Testing settings in this release:** `pvp/pvp_tracker.lua` ships with `SKIP_SAME_IP = false` and
+> `REPEAT_KILL_SECONDS = 0` (farm protection off, so bounties can be tested from one PC). Set them back to `true`
+> and `600` before real players join.
+
+### Reward toasts, new
+- Stage 2: Killing Field results (place, gold, honor, items -> Spoils of War), Blood Pact tier claimed (rewards ->
+  Blood Pact; "GREAT REWARD" on big tiers), contract done (Marks for every character of the account, gold/honor for
+  the one who finished it -> Contracts). Each replaces its chat line for players with AIO.
+- Look: the 3.3.5 achievement alert (bronze banner, icon frame + bling, shield with the main amount) plus a centred
+  reward strip (icon + amount per reward).
+#### Stage 1 (bounties)
+- `ChaosUI.Toast` + `addons/chaos_toast_ui.lua` + `utilities/chaos_toast.lua`: the 3.3.5 "Dungeon Completed" alert
+  rebuilt for our rewards (banner, portrait, reward rings with tooltips, glow, shine, sound, click opens the page).
+- Bounty collected: the collector gets a toast (gold, Marks) instead of chat lines; players without AIO keep the chat
+  lines. `Pact.AddMarks(..., quiet)`, `ChatUtils.SendToAll(text, exceptGuid)`.
+
+### Book of Grudges: layout fixes and cleanup (2026-12-01)
+- Cards: titles take up to 2 lines and keep clear of the chip; descriptions have a line limit (cut with "...", full
+  text on hover; `card.descLines` when a page puts its own content under it); buttons always fit inside the card
+  (small font, then shared width).
+- Every page is clipped to the content panel (a ScrollFrame per page).
+- `/grudges debug` / `/grudges check`: outlines cards and reports in chat anything that sticks out or is cut;
+  `/grudges` alone opens the book.
+- Pact band: 9 tiers (past 4, current, next 4) so labels have room; wider left column (the Marks text ran into the
+  track); claimed ticks no longer cover the tier numbers.
+- Call to Arms: the Contracts card lists short lines, full list with rewards on hover.
+- Writ of Execution: the signature has its own line above the Seal button. Your Writs: collapsed writs show level + class, then the time left on its own line.
+- J opens the book only while J is unbound (a player's own J binding is kept; told once in chat).
+- Button labels: centred on whole screen pixels (no more labels touching the top edge at some positions).
+- Wanted posters say why a head is not yours to collect (your own writ, one of your characters).
+- Most Wanted map controls (`ChaosUI.MapControls`): a "Show on map" checkbox with an "Open map" button under it, the same on the Wanted page (new map strip under the posters) and on the Call to Arms Most Wanted bar; they replace the old buttons and stay in sync.
+- World map: right-click on our markers and labels zooms out like the map itself; the first look at a continent
+  scans 576 points instead of 2,401 (no stutter).
+- XP bar above 80 without tainting Blizzard code (`hooksecurefunc` instead of overwriting `MAX_PLAYER_LEVEL`).
+- Removed unused library code from the old separate windows (`CreateWindow`, `ToggleWindow`, `Row`, `Section`,
+  `Tabs`, `Page`, `BigNumber`, `AddParchment`, `Board`, `SpellIcon`).
+
+### Bounties (`bounty/`, `addons/bounty_ui.lua`), new
+- The realm's bounties from a 5-kill streak (25 gold + 100 Marks, +10 gold / +20 Marks per kill, cap 250 gold),
+  collected by whoever ends the streak; player bounties (10-5,000 gold, 10% fee, 24 h, refund by mail, anonymous,
+  3 per account). Collecting needs a counted kill and never pays the target, the placer or their alts.
+- Most Wanted section in the Book of Grudges (wanted posters, place-a-bounty form), Call to Arms cards.
+
 ## v1.5.0 (2026-11-30)
 
 ### Free for all in the Blood Zone, new (for a PvP realm, `GameType = 1`)

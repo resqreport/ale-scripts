@@ -47,8 +47,8 @@ local CONFIG = {
     REALM_ID = 1,
 
     -- Farm protection.
-    REPEAT_KILL_SECONDS = 600, -- same victim again within 10 minutes
-    SKIP_SAME_IP = true,       -- killer and victim on the same IP address
+    REPEAT_KILL_SECONDS = 0,   -- TESTING (user, 2026-12-01): 0 = off. Normal value 600 (same victim within 10 min). Restore when the user asks.
+    SKIP_SAME_IP = false,      -- TESTING (user, 2026-12-01): same-IP kills count. Set back to true when the user asks.
     -- Level-gap rules are in the database: GAP_TABLE below.
 
     -- Kill log rows older than this are deleted when the

@@ -41,3 +41,35 @@ Notes:
 - `SendToAll` is for rare events (it loops over every online player). Don't call it on frequent events.
 - Text is sent as-is. Never pass raw player input into the text without validating it first.
 - Used by: `welcome/` (herald whispers), `pvp/` (whispers, announcements, placeholders).
+
+## `zone_bounds.lua`
+
+Static data generated from the client's `WorldMapArea.dbc` (2026-12-01): the world bounds of every zone that has a
+flat zone map (101 zones; multi-floor maps such as Dalaran have none).
+
+```lua
+local ZoneBounds = require("zone_bounds")
+local u, v = ZoneBounds.ToMap(player:GetZoneId(), player:GetMapId(), player:GetX(), player:GetY())
+-- u, v = 0..1 on that zone's world map, or nil (unknown zone, other map, outside the bounds)
+```
+
+Formula: `u = (left - y) / (left - right)`, `v = (top - x) / (top - bottom)`. Used by `bounty/` for the wanted pin.
+To regenerate after a client data change, re-read `WorldMapArea.dbc` (fields: ID, map, area, name, left, right, top,
+bottom, ...).
+
+## chaos_toast.lua (server)
+
+Sends a reward toast (`addons/chaos_toast_ui.lua`) to a player whose AIO client runs; returns false otherwise, so the
+caller can fall back to a chat line. Knows who has the client from `AIO.AddOnInit` (login, `/reload`, and after
+`.reload ale`, when AIO reloads every client).
+
+```lua
+local okToast, Toast = pcall(require, "chaos_toast")
+local shown = okToast and Toast.Send(player, {
+    kicker = "BOUNTY COLLECTED", title = "Pawfurry", icon = "Interface\\Icons\\Ability_Hunter_MarkedForDeath",
+    rewards = { { kind = "gold", amount = 270 }, { kind = "marks", amount = 100 } },   -- also honor, item (entry, count)
+    section = "bounty", page = 1,                                                     -- click opens this page
+})
+```
+
+`chat_utils.lua`: `ChatUtils.SendToAll(text[, exceptGuid])` can skip one player (the one who got a toast).

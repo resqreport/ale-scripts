@@ -9,8 +9,8 @@ A **pure Lua** system for **AzerothCore 3.3.5a + ALE** (AIO for the UI).
 - **Contracts:** 3 daily tasks per account, drawn from a pool to fit the character's level, reset at 06:00 server
   time, one free reroll a day. A finished contract pays Marks (and optionally gold/honor).
 - **Marks also come from PvP:** 10 per counted player kill, 150 / 100 / 75 for 1st / 2nd / 3rd in a Killing Field.
-- **In the Book of Grudges** (AIO): the **Pact band** along the bottom of the window on every page (past 5 tiers,
-  current, next 5, Marks bar; click a glowing tier to claim), the **Blood Pact** section (all 30 tiers, Claim all),
+- **In the Book of Grudges** (AIO): the **Pact band** along the bottom of the window on every page (past 4 tiers,
+  current, next 4, Marks bar; click a glowing tier to claim), the **Blood Pact** section (all 30 tiers, Claim all),
   the **Contracts** section (cards with progress bars, reroll), and cards on **Call to Arms**.
 
 ## Requirements

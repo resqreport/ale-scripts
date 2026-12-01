@@ -33,6 +33,10 @@ local PvpTracker = require("pvp_tracker")
 local CONFIG = {
     ENABLED = true,
 
+    -- true: log every step of a counted kill's XP to Server.log
+    -- (level, factor, XP before/after). For troubleshooting only.
+    DEBUG = false,
+
     -- XP for one kill on an equal-level player, as a percent
     -- of the XP the killer needs for their current level.
     -- 4 = about 25 kills per level.
@@ -210,8 +214,15 @@ end
 -- Called by pvp_tracker after every counted kill.
 -- ---------------------------------------------------------
 
+local function Debug(text)
+    if CONFIG.DEBUG then
+        PrintInfo("[PvpXp] DEBUG " .. text)       -- PrintInfo, not print: print goes to the (disabled) console
+    end
+end
+
 local function OnCountedKill(info)
 
+    Debug("counted kill received, enabled=" .. tostring(CONFIG.ENABLED))
     if not CONFIG.ENABLED then
         return
     end
@@ -219,23 +230,32 @@ local function OnCountedKill(info)
     local killer, victim = info.killer, info.victim
 
     if not killer or not victim or not killer:IsInWorld() then
+        Debug("stop: killer/victim missing or killer not in world")
         return
     end
 
     local factor = KillFactor(info)
+    Debug(string.format("%s -> %s: xpPercent=%s streak=%s ended=%s factor=%.3f", killer:GetName(), victim:GetName(),
+        tostring(info.xpPercent), tostring(info.killerStreak), tostring(info.endedStreak), factor))
 
     if factor <= 0 then
+        Debug("stop: factor <= 0")
         return
     end
 
     local level = killer:GetLevel()
     local needed = xpForLevel[level]
+    Debug(string.format("level=%d max=%d needed=%s alive=%s xpBefore=%s", level, CONFIG.MAX_LEVEL, tostring(needed),
+        tostring(killer:IsAlive()), tostring(killer:GetXP())))
 
     if level < CONFIG.MAX_LEVEL and needed then
         local xp = math.floor(needed * CONFIG.BASE_PERCENT / 100 * factor)
         if xp > 0 then
             -- With a victim: native XP message + rested bonus.
             killer:GiveXP(xp, victim)
+            Debug(string.format("GiveXP(%d) called, xpAfter=%s", xp, tostring(killer:GetXP())))
+        else
+            Debug("stop: xp rounds to 0")
         end
     elseif CONFIG.HONOR_BASE > 0 then
         local honor = math.floor(CONFIG.HONOR_BASE * factor)

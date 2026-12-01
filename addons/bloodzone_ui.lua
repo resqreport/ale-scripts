@@ -116,6 +116,7 @@ local rewardCard = UI.Card(bf, PAD + HALF + GAP, TOP - 188 - GAP, HALF, 200, 64,
 
 local rewardNowStrip = UI.RewardStrip(rewardCard.body, 5)
 rewardNowStrip:SetPoint("TOPLEFT", rewardCard.body, "TOPLEFT", 0, -30)
+rewardCard.descLines = 2          -- the reward icons start 30 px into the body
 
 -- ---------------------------------------------------------
 -- Body Count
@@ -238,8 +239,19 @@ local function PortalCooldown()
     return math.max(0, portalReadyAt - GetTime())
 end
 
+-- Without the portal state (cost, cooldown, rift) the buttons can't
+-- show the price; ask the server for it, at most every 5 s.
+local lastPortalAsk = 0
+local function AskPortalState()
+    if GetTime() - lastPortalAsk >= 5 then
+        lastPortalAsk = GetTime()
+        AIO.Handle("BloodZonePortal", "Refresh")
+    end
+end
+
 local function PortalButtonText()
     if not portal then
+        AskPortalState()
         return "Open a portal"
     end
     if portal.open then
@@ -250,9 +262,9 @@ local function PortalButtonText()
         return string.format("Portal in %d:%02d", math.floor(left / 60), math.floor(left % 60))
     end
     if GetMoney() < portal.cost * 10000 then
-        return "Need " .. portal.cost .. "g for a portal"
+        return "Need " .. UI.Gold(portal.cost) .. " for a portal"
     end
-    return "Open a portal (" .. portal.cost .. "g)"
+    return "Open a portal   " .. UI.Gold(portal.cost)
 end
 
 function UI.RequestPortal()
@@ -610,8 +622,7 @@ local function ContinentName(index)
 end
 
 local function MapTooltip(owner, clickText)
-    local tip = WorldMapTooltip or GameTooltip
-    tip:SetOwner(owner, "ANCHOR_RIGHT")
+    local tip = UI.MapTooltip(owner)         -- keeps Blizzard's quest-blob code off it
     tip:AddLine("The Killing Field", 1, 0.25, 0.25)
     if state and state.zone then
         tip:AddDoubleLine("Zone", state.zone, 1, 0.82, 0, 1, 1, 1)
@@ -650,8 +661,8 @@ local function Label(parent, titleFont, timeFont)
     Outlined(b.title)
     Outlined(b.time)
     b:SetScript("OnEnter", function(self) MapTooltip(self, self.clickText) end)
-    b:SetScript("OnLeave", function() (WorldMapTooltip or GameTooltip):Hide() end)
-    b:SetScript("OnClick", function(self)
+    b:SetScript("OnLeave", function() UI.MapTooltipHide() end)
+    UI.MapButtonClicks(b, function(self)
         if self.action then
             PlaySound("igMainMenuOptionCheckBoxOn")
             self.action()
@@ -780,6 +791,10 @@ end
 -- World map: scan it once per continent for where that continent
 -- is (centre of the matching points) and its highlight.
 local worldScan = {}
+-- Grid of the scan: 24 x 24 points (was 49 x 49 = 2,401 lookups in one
+-- frame, a visible stutter). A continent is hundreds of px wide on the
+-- map, so a 4% grid still finds it and its centre.
+local SCAN_STEPS = 25
 
 local function ScanWorld(target)
     if worldScan[target] ~= nil then
@@ -787,9 +802,9 @@ local function ScanWorld(target)
     end
     local wantName, wantFile = ContinentName(target), CONTINENT_FILE[target]
     local sx, sy, n, hl = 0, 0, 0, nil
-    for gx = 1, 49 do
-        for gy = 1, 49 do
-            local px, py = gx / 50, gy / 50
+    for gx = 1, SCAN_STEPS - 1 do
+        for gy = 1, SCAN_STEPS - 1 do
+            local px, py = gx / SCAN_STEPS, gy / SCAN_STEPS
             local name, fileName, texX, texY, w, h, x, y = UpdateMapHighlight(px, py)
             if (name and name == wantName) or (fileName and fileName == wantFile) then
                 sx, sy, n = sx + px, sy + py, n + 1
@@ -810,6 +825,10 @@ local COSMIC_GLOW = {
     azeroth = { "Interface\\WorldMap\\Cosmic\\Cosmic-Azeroth-Highlight", 898, 647, -224, 104 },
     outland = { "Interface\\WorldMap\\Cosmic\\Cosmic-Outland-Highlight", 856, 605, 176, -87 },
 }
+
+-- Shared with addons/bounty_map.lua (tracking markers on the world
+-- map): where continent `index` is, while the world map is shown.
+UI.ScanWorld = function(index) return ScanWorld(index) end
 
 local function ShowCosmic(target)
     local outland = target == 3
@@ -902,6 +921,12 @@ function UpdateMarker()
         -- Another continent.
         ShowNotice("The Killing Field is in " .. ContinentName(target), "Click: show " .. ContinentName(target),
             function() SetMapZoom(target) end)
+
+    elseif UI.huntZones and zone > 0 and UI.huntZones[select(zone, GetMapZones(continent)) or ""]
+        and not (state.mapArt and GetMapInfo() == state.mapArt) then
+        -- A zone with wanted heads on it (addons/bounty_map.lua draws
+        -- their markers): no Blood Zone notice here, so the map never
+        -- reads as "the Blood Zone is here".
 
     elseif state.mapArt and GetMapInfo() == state.mapArt then
         -- The Blood Zone's own map.
