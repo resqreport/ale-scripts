@@ -381,7 +381,9 @@ end
 local ACH = "Interface\\AchievementFrame\\"
 local TOAST_W, TOAST_H = 300, 88
 local STRIP_H, STRIP_GAP = 24, -4               -- the reward strip tucks 4 px under the banner
-local TOAST_GAP, TOAST_BOTTOM = 10, 128
+-- 76 px up: just above the main action bar (user, 2026-12-01: Blizzard's
+-- 128 + the strip room sat too high, screenshot 32).
+local TOAST_GAP, TOAST_BOTTOM = 10, 76
 local TOAST_STEP = TOAST_H + STRIP_H + STRIP_GAP + TOAST_GAP
 local TOAST_MAX, TOAST_REWARDS = 3, 4
 local TOAST_IN, TOAST_HOLD, TOAST_OUT, TOAST_HOVER_HOLD = 0.2, 4.05, 1.5, 1
@@ -405,10 +407,13 @@ local function ShortNumber(n)
 end
 
 local function LayoutToasts()
-    for i, f in ipairs(toastShown) do
+    local y = TOAST_BOTTOM
+    for _, f in ipairs(toastShown) do
+        -- The strip hangs under the banner: room for it only when shown.
+        local strip = f.hasStrip and (STRIP_H + STRIP_GAP) or 0
         f:ClearAllPoints()
-        -- The strip hangs under the banner: leave room for it.
-        f:SetPoint("BOTTOM", UIParent, "BOTTOM", 0, TOAST_BOTTOM + STRIP_H + STRIP_GAP + (i - 1) * TOAST_STEP)
+        f:SetPoint("BOTTOM", UIParent, "BOTTOM", 0, y + strip)
+        y = y + strip + TOAST_H + TOAST_GAP
     end
 end
 
@@ -574,7 +579,12 @@ local function NewToast()
     f:SetScript("OnEnter", function(self) SetHover(self, true) end)
     f:SetScript("OnLeave", function(self) SetHover(self, false) end)
     f:SetScript("OnClick", function(self)
-        if self.section and ChaosUI.ShowSection then
+        -- A system with its own window (ChaosUI.OpenWindow[key], e.g. the
+        -- War Table) opens that; everything else opens its Book page.
+        local open = self.section and ChaosUI.OpenWindow and ChaosUI.OpenWindow[self.section]
+        if open then
+            open()
+        elseif self.section and ChaosUI.ShowSection then
             ChaosUI.ShowSection(self.section, self.page or 1)
         end
         ReleaseToast(self)
@@ -709,6 +719,7 @@ function ChaosUI.Toast(def)
         x = x + widths[i] + 14
     end
     if n > 0 then f.strip:Show() else f.strip:Hide() end
+    f.hasStrip = n > 0
 
     f.t, f.phase, f.hover = 0, "in", false
     f:SetAlpha(0)

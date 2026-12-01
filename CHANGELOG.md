@@ -1,5 +1,36 @@
 # Changelog
 
+## v1.7.0 (2026-12-01)
+
+> **Testing settings in this release:** `warband/warband.lua` ships with `TEST_TIME_DIVISOR = 60` (missions last
+> 1/60 of their time), `TICK_SECONDS = 10` (normal 30) and `UI_GM_ONLY = true` / `COMMANDS_GM_ONLY = true` (only
+> GMs use the War Table). `pvp/pvp_tracker.lua` still has farm protection off (`SKIP_SAME_IP = false`,
+> `REPEAT_KILL_SECONDS = 0`). Restore all of them before real players join.
+
+### The War Table (`warband/`, `addons/warband_ui.lua`), new
+- Per character: **Cutthroats** (50 kinds, Common/Rare/Epic, levels 1-20) go on timed **missions** (60 kinds, 30 min -
+  10 h): 5 offers on the board, refilled on collect up to 10 missions a day, 3 out at once. Chance from level, rarity
+  and **specialty** (5 mission types, +15 % for a match), frozen at start, rolled at collect.
+- **Danger and the Infirmary:** dangerous/deadly missions can leave cutthroats for dead; they heal over time or for
+  Plunder. **Rare offers** with double rewards and pets.
+- **Rewards:** Plunder (new server currency), gold, Marks of Blood (Blood Pact), honor, Bottled Bloodlust (XP item;
+  honor + Plunder at 90), Cutthroat's Contracts (new recruits), loot from 8 groups (all ids checked in `acore_world`).
+  Offline characters get everything by mail / at their next login.
+- Items reuse dead item ids the client already has icons for (842, 3513, 3504, 1268): new ids show a red "?".
+- The database is the only truth (no Lua cache); `warband_requests` lets Flask act with the same rules (start,
+  collect, reroll, heal).
+- **Window** in the Book of Grudges look: offers, crew (talent buttons), the mission as a big card (seats, chance bar,
+  danger, up to 8 reward slots incl. a loot list), missions out with countdowns, a report card after collecting.
+  Book page, Call to Arms card, Chaos bar button, `/wartable`, mission-complete toast at the countdown's end.
+- GM command `.wt` (state, start, collect, reroll, heal, give, plunder, item, finish, resetday).
+- SQL: `warband/sql/warband_install.sql`, `sql/updates/` (v1.1 schema, generated content), `warband_items_world.sql`
+  (acore_world, needs a restart).
+
+### Shared
+- Toasts sit lower (just above the action bar) and only leave room for the reward strip when they have one.
+- Toasts can open a system's own window (`ChaosUI.OpenWindow[key]`).
+- Call to Arms: a War Table card (missions back / out / idle crew).
+
 ## v1.6.0 (2026-12-01)
 
 > **Testing settings in this release:** `pvp/pvp_tracker.lua` ships with `SKIP_SAME_IP = false` and

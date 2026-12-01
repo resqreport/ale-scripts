@@ -16,6 +16,7 @@ compiled in.
 | **Book of Grudges** (AIO UI) | One window for all systems, a rebuild of the 3.3.5a Achievements window: category list, picture cards, a Call to Arms page that suggests what to do now, icons from the client's own data. One minimap button and a Chaos bar. **Reward toasts** (the 3.3.5 achievement alert with a reward strip) for bounties, Pact tiers, contracts and Killing Field places. Also keeps the XP bar visible above level 80. | v1.6.0 | [`addons/README.md`](addons/README.md) |
 | **Blood Pact + Contracts** | A 4-week season pass per account (30 tiers of rewards) filled by daily contracts (PvP and world tasks) and PvP. With AIO: the Pact band and two sections in the Book of Grudges. | v1.5.0 | [`pact/README.md`](pact/README.md) |
 | **Bounties** | The realm's bounties on big kill streaks and player-funded bounties (anonymous, 10% fee, 24 h), collected with a counted kill. With AIO: Most Wanted posters in the Book of Grudges and every wanted head on the world map. | v1.6.0 | [`bounty/README.md`](bounty/README.md) |
+| **The War Table** | Send Cutthroats (companions) on timed missions from a window: types and specialties, danger and an Infirmary, Plunder, gold, Marks, honor and loot. Per character, playable from Flask later (request queue). | v1.7.0, GMs only while testing | [`warband/README.md`](warband/README.md) |
 | **mod-talent-cap** (C++ module) | Caps talent points (default 71) for realms above level 80, on every path including dual-spec switches. | v1.0.0 | [`modules/mod-talent-cap/README.md`](modules/mod-talent-cap/README.md) |
 | **chat_utils** (shared) | Whispers from a real character or a made-up name, server-wide lines, placeholders, zone names. | v1.1.0 | [`utilities/README.md`](utilities/README.md) |
 
@@ -35,6 +36,7 @@ lua_scripts/            ← this repository = your worldserver's ALE.ScriptPath 
 ├── bounty/             ← streak bounties and player bounties
 ├── pact/               ← Blood Pact season pass and daily Contracts
 ├── pvp/                ← PvP Kill Tracker, PvP XP, Rampage UI state
+├── warband/            ← The War Table: companion missions (Lua + SQL)
 ├── addons/             ← our AIO addons (client UI sent by the server; needs aio/)
 ├── aio/                ← AIO by Rochet2 (third-party, GPL-2.0, locally patched)
 ├── modules/            ← AzerothCore C++ modules (need a core rebuild; ALE ignores them)
