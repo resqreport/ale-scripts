@@ -145,6 +145,8 @@ local CONFIG = {
     -- user asks. Applies to missions sent after a .reload ale.
     TEST_TIME_DIVISOR = 60,
     REQUESTS_PER_TICK = 50,
+    REQUEST_SECONDS = 2,         -- web orders (warband_requests) are checked this often (user, 2026-12-03:
+                                 -- the web panel waited up to a whole tick); one indexed SELECT when idle
 
     -- Development: the .wt command and the window only for GMs
     -- (rank GM_MIN_RANK+) until the user opens the War Table to players.
@@ -178,6 +180,9 @@ local CONFIG = {
     T_REQUESTS = "acore_scripts.warband_requests",
     T_LOOT = "acore_scripts.warband_loot",
     T_TRAINING = "acore_scripts.warband_training",
+    T_WEB_QUOTES = "acore_scripts.warband_web_quotes",   -- training prices for the web panel (2026-12-03)
+    T_ADMIN = "acore_scripts.warband_admin_actions",     -- web admin actions (2026-12-03)
+    ADMIN_MIN_GMLEVEL = 3,                               -- who may send them (checked again here)
     T_SKILLS = "acore_scripts.warband_skills",
     T_COMPANION_SKILLS = "acore_scripts.warband_companion_skills",
     -- Honor for offline characters: the Blood Zone's pending honor, paid at
@@ -2355,6 +2360,73 @@ local function MarkFinished()
     end
 end
 
+-- ---------------------------------------------------------
+-- Training quotes for the web panel (2026-12-03). The web never computes
+-- prices itself: on a 'quote' order and after every training-related order
+-- the server writes what PromotionFor / SkillTrainingFor say, as JSON.
+-- ---------------------------------------------------------
+
+local function JsonEncode(v)
+    local t = type(v)
+    if t == "nil" then
+        return "null"
+    elseif t == "boolean" then
+        return v and "true" or "false"
+    elseif t == "number" then
+        if v ~= v or v == math.huge or v == -math.huge then
+            return "null"
+        end
+        return v == math.floor(v) and string.format("%d", v) or string.format("%.4f", v)
+    elseif t == "string" then
+        return '"' .. v:gsub('[%c"\\]', function(ch)
+            local map = { ['"'] = '\\"', ["\\"] = "\\\\", ["\n"] = "\\n", ["\t"] = "\\t" }
+            return map[ch] or string.format("\\u%04x", ch:byte())
+        end) .. '"'
+    elseif t == "table" then
+        local n = #v
+        if n > 0 or next(v) == nil then                 -- array (an empty table is written as [])
+            local parts = {}
+            for i = 1, n do parts[i] = JsonEncode(v[i]) end
+            return "[" .. table.concat(parts, ",") .. "]"
+        end
+        local parts = {}
+        for k, val in pairs(v) do
+            table.insert(parts, JsonEncode(tostring(k)) .. ":" .. JsonEncode(val))
+        end
+        return "{" .. table.concat(parts, ",") .. "}"
+    end
+    return "null"
+end
+
+function Warband.WriteWebQuote(guid)
+    local list = LoadCompanions(guid)
+    local lim = Warband.Limits(guid)
+    local out = { at = os.time(), yard = lim.yard_slots, companions = {} }
+    for _, c in ipairs(list) do
+        local e = { id = c.id, slots = c.slots or 1, skills = {}, promotion = Warband.PromotionFor(c, lim) }
+        for _, s in ipairs(c.skills or {}) do
+            table.insert(e.skills, { id = s.id, rank = s.rank })
+        end
+        local st = Warband.SkillTrainingFor(c, lim)
+        e.learn, e.swap = st.learn, st.swap
+        e.rank = {}
+        for id, r in pairs(st.rank) do
+            r.skill = id
+            table.insert(e.rank, r)
+        end
+        table.insert(out.companions, e)
+    end
+    local json = JsonEncode(out):gsub("\\", "\\\\"):gsub("'", "''")
+    Sql([[
+        INSERT INTO %s (character_guid, data, updated_at) VALUES (%d, '%s', %d)
+        ON DUPLICATE KEY UPDATE data = VALUES(data), updated_at = VALUES(updated_at)
+    ]], CONFIG.T_WEB_QUOTES, guid, json, out.at)
+    return #out.companions
+end
+
+local QUOTE_AFTER = { train = true, learn = true, rank = true, swap = true, heal = true, healall = true,
+    collect = true, build = true, cancel_build = true, start = true }
+
 local function CharacterExists(guid)
     return CharDBQuery(string.format("SELECT 1 FROM characters WHERE guid = %d", guid)) ~= nil
 end
@@ -2451,8 +2523,16 @@ local function ProcessRequests()
             else
                 ok, problem = false, name
             end
+        elseif q.action == "quote" then
+            text = string.format("Prices for %d cutthroats.", Warband.WriteWebQuote(q.guid))
         else
             ok, problem = false, "Unknown action."
+        end
+        if ok and QUOTE_AFTER[q.action] then
+            local qok, qerr = pcall(Warband.WriteWebQuote, q.guid)
+            if not qok then
+                PrintError("[Warband] web quote failed: " .. tostring(qerr))
+            end
         end
         local result = (ok and text or problem or ""):sub(1, 255):gsub("\\", "\\\\"):gsub("'", "''")
         Sql("UPDATE %s SET status = '%s', result = '%s', processed_at = %d WHERE id = %s",
@@ -2476,9 +2556,201 @@ local function Tick()
     if not ok then
         PrintError("[Warband] tick (hideout) failed: " .. tostring(err))
     end
-    ok, err = pcall(ProcessRequests)
+end
+
+-- Web orders on their own short timer. Finished missions/builds first,
+-- so "collect" right at the end of a countdown isn't refused as early.
+-- ---------------------------------------------------------
+-- Admin actions (web panel, GM level 3+; user 2026-12-03: "Plunder, missions
+-- cancelation or finishing these kind of things"). Also used by .wt finish /
+-- resetday. Each returns a text, or nil, problem.
+-- ---------------------------------------------------------
+
+-- Plunder +/- for the character's account; never below 0.
+function Warband.AdminPlunder(guid, delta)
+    delta = math.floor(tonumber(delta) or 0)
+    local acc = AccountOf(guid)
+    if not acc then
+        return nil, "No such character."
+    end
+    if delta == 0 or math.abs(delta) > 10000000 then
+        return nil, "Amount must be between -10,000,000 and 10,000,000 and not 0."
+    end
+    local before = Warband.GetPlunder(guid)
+    Sql([[
+        INSERT INTO %s (account_id, plunder) VALUES (%d, %d) AS new
+        ON DUPLICATE KEY UPDATE plunder = GREATEST(0, CAST(%s.plunder AS SIGNED) + %d)
+    ]], CONFIG.T_WALLETS, acc, math.max(0, delta), CONFIG.T_WALLETS, delta)
+    local after = Warband.GetPlunder(guid)
+    return string.format("Plunder %s%d: %d -> %d.", delta > 0 and "+" or "", delta, before, after)
+end
+
+-- Running missions, trainings and buildings end now (the Tavern's next contract is due).
+function Warband.AdminFinish(guid)
+    local now = os.time()
+    Sql("UPDATE %s SET ends_at = %d WHERE character_guid = %d AND status = 'running'", CONFIG.T_MISSIONS, now, guid)
+    Sql("UPDATE %s SET ends_at = %d WHERE character_guid = %d AND status = 'running'", CONFIG.T_TRAINING, now, guid)
+    local acc = AccountOf(guid)
+    if acc and CONFIG.HIDEOUT_ENABLED then
+        Sql("UPDATE %s SET finishes_at = %d WHERE account_id = %d AND upgrading_to IS NOT NULL",
+            CONFIG.T_HIDEOUT_BUILDINGS, now, acc)
+        Sql("UPDATE %s SET tavern_at = tavern_at - 86400 * 7 WHERE account_id = %d AND tavern_at IS NOT NULL",
+            CONFIG.T_HIDEOUTS, acc)
+    end
+    MarkFinished()
+    FinishTrainings(guid)
+    if acc then FinishBuilds(acc) end
+    return "Running missions, trainings and buildings are finished (the Tavern's next contract is due)."
+end
+
+-- Today's collected missions move to yesterday: the daily limit starts again (per account).
+function Warband.AdminResetDay(guid)
+    Sql("UPDATE %s SET started_at = started_at - 86400, ends_at = ends_at - 86400 WHERE account_id = %d "
+        .. "AND started_at >= %d AND status = 'collected'", CONFIG.T_MISSIONS, AccountOf(guid) or 0, DayStart())
+    return string.format("Daily limit reset: %d of %d sent today.", SentToday(guid), CONFIG.DAILY_MISSIONS)
+end
+
+-- A new day for one character: the daily limit starts again, today's offers
+-- that aren't under way (and the day's rerolls) are thrown away, and a fresh
+-- board is drawn now. Running / ready missions keep their offer.
+function Warband.AdminNewDay(guid)
+    Warband.AdminResetDay(guid)
+    local day = Today()
+    Sql([[
+        DELETE b FROM %s b LEFT JOIN %s m ON m.id = b.mission_id
+        WHERE b.character_guid = %d AND b.day = '%s'
+          AND (b.mission_id IS NULL OR m.id IS NULL OR m.status = 'collected')
+    ]], CONFIG.T_BOARD, CONFIG.T_MISSIONS, guid, day)
+    Sql("DELETE FROM %s WHERE character_guid = %d AND day = '%s'", CONFIG.T_BOARD_DAYS, guid, day)
+    local board = LoadBoard(guid, (LoadCompanions(guid)))
+    local n = 0
+    for _ in pairs(board or {}) do n = n + 1 end
+    return string.format("New day: fresh board (%d offers), daily limit and rerolls reset.", n)
+end
+
+-- The same for every character that has used the War Table. Returns the count.
+function Warband.AdminNewDayAll()
+    local guids = {}
+    local r = Sql("SELECT DISTINCT character_guid FROM %s", CONFIG.T_COMPANIONS)
+    if r then
+        repeat table.insert(guids, r:GetUInt32(0)) until not r:NextRow()
+    end
+    for _, guid in ipairs(guids) do
+        Warband.AdminNewDay(guid)
+        Changed(guid)
+    end
+    return string.format("New day for everyone: %d characters got a fresh board and their daily limit back.", #guids)
+end
+
+-- A running (or ready, not collected) mission is called off: no rewards, the crew
+-- comes home unhurt, the offer goes back on the board, it doesn't count for the day.
+function Warband.AdminCancelMission(guid, missionId)
+    missionId = Int(missionId, 1, 4294967295)
+    local r = missionId and Sql("SELECT status FROM %s WHERE id = %d AND character_guid = %d",
+        CONFIG.T_MISSIONS, missionId, guid)
+    if not r then
+        return nil, "No such mission for this character."
+    end
+    if r:GetString(0) == "collected" then
+        return nil, "That mission is already collected."
+    end
+    Sql("UPDATE %s SET status = 'idle', mission_id = NULL WHERE character_guid = %d AND mission_id = %d",
+        CONFIG.T_COMPANIONS, guid, missionId)
+    Sql("UPDATE %s SET mission_id = NULL WHERE character_guid = %d AND mission_id = %d", CONFIG.T_BOARD, guid,
+        missionId)
+    Sql("DELETE FROM %s WHERE id = %d AND character_guid = %d", CONFIG.T_MISSIONS, missionId, guid)
+    return "Mission called off: the crew is home and the offer is back on the board."
+end
+
+-- Everyone in the Infirmary is healed for free.
+function Warband.AdminHealAll(guid)
+    local r = Sql("SELECT COUNT(*) FROM %s WHERE character_guid = %d AND status = 'infirmary'", CONFIG.T_COMPANIONS,
+        guid)
+    local n = r and r:GetUInt32(0) or 0
+    Sql("UPDATE %s SET status = 'idle', heals_at = NULL WHERE character_guid = %d AND status = 'infirmary'",
+        CONFIG.T_COMPANIONS, guid)
+    return n == 0 and "Nobody was hurt." or string.format("%d healed for free.", n)
+end
+
+local function AdminLevel(accountId)
+    local r = Sql("SELECT MAX(gmlevel) FROM acore_auth.account_access WHERE id = %d AND RealmID IN (-1, %d)",
+        accountId, CONFIG.REALM_ID)
+    return r and not r:IsNull(0) and r:GetUInt32(0) or 0
+end
+
+local function ProcessAdminActions()
+    local rows = {}
+    local r = Sql("SELECT id, admin_account_id, action, character_guid, amount, target_id FROM %s "
+        .. "WHERE status = 'pending' ORDER BY id LIMIT 20", CONFIG.T_ADMIN)
+    if r then
+        repeat
+            table.insert(rows, { id = r:GetUInt32(0), admin = r:GetUInt32(1), action = r:GetString(2),
+                guid = r:GetUInt32(3), amount = r:GetInt32(4), target = not r:IsNull(5) and r:GetUInt32(5) or nil })
+        until not r:NextRow()
+    end
+    for _, a in ipairs(rows) do
+        local text, problem
+        if AdminLevel(a.admin) < CONFIG.ADMIN_MIN_GMLEVEL then
+            problem = "Not allowed: GM level " .. CONFIG.ADMIN_MIN_GMLEVEL .. " needed."
+        elseif a.action == "newday_all" then
+            text = Warband.AdminNewDayAll()
+        elseif not CharacterExists(a.guid) then
+            problem = "No such character."
+        elseif a.action == "plunder" then
+            text, problem = Warband.AdminPlunder(a.guid, a.amount)
+        elseif a.action == "finish" then
+            text = Warband.AdminFinish(a.guid)
+        elseif a.action == "cancel_mission" then
+            text, problem = Warband.AdminCancelMission(a.guid, a.target)
+        elseif a.action == "resetday" then
+            text = Warband.AdminResetDay(a.guid)
+        elseif a.action == "newday" then
+            text = Warband.AdminNewDay(a.guid)
+        elseif a.action == "healall" then
+            text = Warband.AdminHealAll(a.guid)
+        elseif a.action == "give" then
+            local c, why = Warband.AddCompanion(a.guid, a.amount, "gm")
+            text, problem = c and (c.name .. " joins the crew.") or nil, why
+        else
+            problem = "Unknown action."
+        end
+        local ok = text ~= nil
+        if ok and a.action ~= "newday_all" then
+            pcall(Warband.WriteWebQuote, a.guid)
+            Changed(a.guid)
+            PrintInfo(string.format("[Warband] admin #%d (account %d): %s on %d: %s", a.id, a.admin, a.action,
+                a.guid, text))
+        end
+        local result = (ok and text or problem or ""):sub(1, 255):gsub("\\", "\\\\"):gsub("'", "''")
+        Sql("UPDATE %s SET status = '%s', result = '%s', processed_at = %d WHERE id = %d",
+            CONFIG.T_ADMIN, ok and "done" or "rejected", result, os.time(), a.id)
+    end
+end
+
+local function RequestTick()
+    -- Admin actions first (rare: one indexed lookup when idle).
+    if Sql("SELECT 1 FROM %s WHERE status = 'pending' LIMIT 1", CONFIG.T_ADMIN) then
+        local aok, aerr = pcall(ProcessAdminActions)
+        if not aok then
+            PrintError("[Warband] admin actions failed: " .. tostring(aerr))
+        end
+    end
+    -- Idle (nearly always): one lookup on idx_pending, nothing else.
+    if not Sql("SELECT 1 FROM %s WHERE status = 'pending' LIMIT 1", CONFIG.T_REQUESTS) then
+        return
+    end
+    local ok, err = pcall(MarkFinished)
+    if ok then
+        ok, err = pcall(FinishTrainings, nil)
+    end
+    if ok then
+        ok, err = pcall(FinishBuilds, nil)
+    end
+    if ok then
+        ok, err = pcall(ProcessRequests)
+    end
     if not ok then
-        PrintError("[Warband] tick (requests) failed: " .. tostring(err))
+        PrintError("[Warband] request tick failed: " .. tostring(err))
     end
 end
 
@@ -2754,12 +3026,7 @@ local function OnCommand(event, player, command)
             say(t .. " Usage: .wt offer <mission id> [slot]")
         end
     elseif sub == "resetday" and isGM then
-        -- Testing: today's collected missions move to yesterday, so the
-        -- daily limit starts again (running ones still count).
-        -- The limit is per account, so the whole account's day moves.
-        Sql("UPDATE %s SET started_at = started_at - 86400, ends_at = ends_at - 86400 WHERE account_id = %d "
-            .. "AND started_at >= %d AND status = 'collected'", CONFIG.T_MISSIONS, AccountOf(guid) or 0, DayStart())
-        say(string.format("Daily limit reset: %d of %d sent today.", SentToday(guid), CONFIG.DAILY_MISSIONS))
+        say(Warband.AdminResetDay(guid))
         Changed(guid)
     elseif sub == "give" and isGM then
         local c, why = Warband.AddCompanion(guid, args[3] or 1, "gm")
@@ -2777,21 +3044,7 @@ local function OnCommand(event, player, command)
             say("Your bags are full.")
         end
     elseif sub == "finish" and isGM then
-        Sql("UPDATE %s SET ends_at = %d WHERE character_guid = %d AND status = 'running'",
-            CONFIG.T_MISSIONS, os.time(), guid)
-        Sql("UPDATE %s SET ends_at = %d WHERE character_guid = %d AND status = 'running'",
-            CONFIG.T_TRAINING, os.time(), guid)
-        local acc = AccountOf(guid)
-        if acc and CONFIG.HIDEOUT_ENABLED then
-            Sql("UPDATE %s SET finishes_at = %d WHERE account_id = %d AND upgrading_to IS NOT NULL",
-                CONFIG.T_HIDEOUT_BUILDINGS, os.time(), acc)
-            Sql("UPDATE %s SET tavern_at = tavern_at - 86400 * 7 WHERE account_id = %d AND tavern_at IS NOT NULL",
-                CONFIG.T_HIDEOUTS, acc)
-        end
-        MarkFinished()
-        FinishTrainings(guid)
-        if acc then FinishBuilds(acc) end
-        say("Your running missions, trainings and buildings are finished (the Tavern's next contract is due).")
+        say(Warband.AdminFinish(guid))
     else
         say(".wt [state] | chance <slot> <ids> | start <slot> <ids> | collect <mission> | reroll | heal <id> | healall"
             .. " | train <id> | skills | learn <id> <skill> | rank <id> <skill> | swap <id> <old> <new>"
@@ -3133,6 +3386,7 @@ do
 end
 RegisterPlayerEvent(PLAYER_EVENT_ON_COMMAND, OnCommand)
 CreateLuaEvent(Tick, CONFIG.TICK_SECONDS * 1000, 0)
+CreateLuaEvent(RequestTick, CONFIG.REQUEST_SECONDS * 1000, 0)
 
 Warband.Today = Today
 Warband.RARITY_NAMES = RARITY_NAMES

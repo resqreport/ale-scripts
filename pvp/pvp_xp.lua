@@ -7,8 +7,9 @@
 --
 -- For every COUNTED kill (see pvp_tracker.lua):
 --
---   XP = BASE_PERCENT % of the XP the killer needs for their
---        current level
+--   XP = 1 / KillsForLevel(level) of the XP the killer needs
+--        for their current level (KILLS_BASE, +KILLS_PER_LEVEL
+--        for every level from KILLS_FROM_LEVEL up)
 --        x level-gap factor  (pvp_level_gap.xp_percent)
 --        x (1 + own streak bonus)
 --        x (1 + bonus for ending the victim's streak)
@@ -37,10 +38,15 @@ local CONFIG = {
     -- (level, factor, XP before/after). For troubleshooting only.
     DEBUG = false,
 
-    -- XP for one kill on an equal-level player, as a percent
-    -- of the XP the killer needs for their current level.
-    -- 4 = about 25 kills per level.
-    BASE_PERCENT = 4,
+    -- Equal-level kills (no bonuses) needed for one level
+    -- (user, 2026-12-03: "start from 30 kills add extra 5 on each
+    -- level"; was a flat 25). Up to level KILLS_FROM_LEVEL it is
+    -- KILLS_BASE; from there every level needs KILLS_PER_LEVEL
+    -- more: 80->81 30, 81->82 35, ... 89->90 75 (525 for 80->90).
+    -- Bonuses below stack on top (they multiply).
+    KILLS_BASE = 30,
+    KILLS_PER_LEVEL = 5,
+    KILLS_FROM_LEVEL = 80,
 
     -- Bonus per kill in the killer's streak before this kill
     -- (percent), and its cap.
@@ -67,6 +73,16 @@ local CONFIG = {
 local SMSG_PVP_CREDIT = 0x28C
 
 local PvpXp = {}
+
+-- Equal-level kills for one level at `level` (see CONFIG).
+function PvpXp.KillsForLevel(level)
+    return CONFIG.KILLS_BASE + CONFIG.KILLS_PER_LEVEL * math.max(0, (level or 0) - CONFIG.KILLS_FROM_LEVEL)
+end
+
+-- Base XP of one equal-level kill at `level` (before any bonus).
+local function BaseXp(level, needed)
+    return needed / math.max(1, PvpXp.KillsForLevel(level))
+end
 
 -- ---------------------------------------------------------
 -- XP needed per level, cached at load:
@@ -249,7 +265,7 @@ local function OnCountedKill(info)
         tostring(killer:IsAlive()), tostring(killer:GetXP())))
 
     if level < CONFIG.MAX_LEVEL and needed then
-        local xp = math.floor(needed * CONFIG.BASE_PERCENT / 100 * factor)
+        local xp = math.floor(BaseXp(level, needed) * factor)
         if xp > 0 then
             -- With a victim: native XP message + rested bonus.
             killer:GiveXP(xp, victim)
@@ -271,7 +287,7 @@ end
 -- now. Read-only: uses GetRestBonus() (GetXPRestBonus would
 -- consume rested XP).
 --   { atCap, xp, rested, honor, streakBonus, zoneFactor,
---     zoneLabel, basePercent, levelPercent }
+--     zoneLabel, killsPerLevel, levelPercent }
 -- ---------------------------------------------------------
 
 function PvpXp.Preview(player)
@@ -292,7 +308,7 @@ function PvpXp.Preview(player)
         endedBonusMax = CONFIG.ENDED_BONUS_MAX,
         zoneFactor = zoneFactor,
         zoneLabel = zoneLabel,
-        basePercent = CONFIG.BASE_PERCENT,
+        killsPerLevel = PvpXp.KillsForLevel(level),
         xp = 0, rested = 0, restPool = 0, honor = 0, levelPercent = 0,
         base = 0,                 -- XP or honor before any bonus
         factor = factor,
@@ -306,8 +322,8 @@ function PvpXp.Preview(player)
         preview.base = CONFIG.HONOR_BASE
         preview.honor = math.floor(CONFIG.HONOR_BASE * factor)
     else
-        preview.base = math.floor(needed * CONFIG.BASE_PERCENT / 100)
-        preview.xp = math.floor(needed * CONFIG.BASE_PERCENT / 100 * factor)
+        preview.base = math.floor(BaseXp(level, needed))
+        preview.xp = math.floor(BaseXp(level, needed) * factor)
         preview.restPool = math.floor(player:GetRestBonus())
         preview.rested = math.min(preview.restPool, preview.xp)
         preview.levelPercent = (preview.xp + preview.rested) * 100 / needed

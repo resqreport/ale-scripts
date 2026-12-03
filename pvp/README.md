@@ -159,15 +159,18 @@ They trigger no milestone whispers or milestone announcements, so ganking lower 
 `pvp_xp.lua` gives every **counted** kill experience. On this realm that's the way to level up.
 
 ```text
-XP = BASE_PERCENT % of the XP the killer needs for their current level
+XP = the XP the killer needs for their current level / kills per level
      × level-gap factor        (pvp_level_gap.xp_percent)
      × (1 + own streak bonus)  (+5% per kill in the streak before this kill, max +50%)
      × (1 + ending bonus)      (+10% per kill of the streak this kill ended, max +100%)
      × zone multiplier         (1.0; set by other scripts, e.g. a bonus zone)
 ```
 
-- **Default `BASE_PERCENT = 4`:** an equal-level kill gives 4% of a level, so about **25 kills per level**. Example at
-  level 85: 4% of 1,770,280 = 70,811 XP.
+- **Kills per level (2026-12-03):** 30 equal-level kills per level up to level 80; from there every level needs 5
+  more: 80→81 30, 81→82 35, … 89→90 75, so **525 kills from 80 to 90** without bonuses (`KILLS_BASE`,
+  `KILLS_PER_LEVEL`, `KILLS_FROM_LEVEL`). Example at level 85: 1,770,280 / 55 = 32,186 XP.
+- **Bonuses stack (they multiply):** a full streak (×1.5), ending a 10-streak (×2) and the Blood Zone (×2) give ×6,
+  so 5 kills for level 80→81. Rested XP comes on top.
 - **Native feedback:** the XP is given with `Player:GiveXP(xp, victim)`, so the client shows its normal
   "*Victim dies, you gain N experience*" line, and **rested XP applies**, exactly as with creatures.
 - **Hunting pays:** ending someone's 10-streak doubles the XP.
@@ -231,7 +234,9 @@ At the top of `pvp/pvp_xp.lua`:
 ```lua
 local CONFIG = {
     ENABLED = true,
-    BASE_PERCENT = 4,            -- % of the level's XP for an equal-level kill (4 = ~25 kills per level)
+    KILLS_BASE = 30,             -- equal-level kills for one level
+    KILLS_PER_LEVEL = 5,         -- ... and this many more for every level from KILLS_FROM_LEVEL up
+    KILLS_FROM_LEVEL = 80,
     STREAK_BONUS_PER_KILL = 5,   STREAK_BONUS_MAX = 50,
     ENDED_BONUS_PER_KILL = 10,   ENDED_BONUS_MAX = 100,
     MAX_LEVEL = 90,              -- must match MaxPlayerLevel

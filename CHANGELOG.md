@@ -1,5 +1,33 @@
 # Changelog
 
+## v1.9.0 (2026-12-03)
+
+> **Testing settings in this release (unchanged from v1.8.0):** `warband/warband.lua` `HIDEOUT_TEST_DIVISOR = 600`,
+> `TEST_TIME_DIVISOR = 60`, `TICK_SECONDS = 10`, `UI_GM_ONLY = true` / `COMMANDS_GM_ONLY = true`;
+> `pvp/pvp_tracker.lua` `SKIP_SAME_IP = false`, `REPEAT_KILL_SECONDS = 0`. Restore before real players join.
+
+### The War Table and the web panel (`warband/warband.lua`)
+- Web orders (`warband_requests`) are handled every 2 s on their own timer (`REQUEST_SECONDS`) instead of on the
+  10-30 s main tick; idle cost is one indexed lookup. The timer also finishes trainings that are due first.
+- Training prices for the web panel: order `quote` and table `acore_scripts.warband_web_quotes`
+  (SQL `warband/sql/updates/2026_12_03_06_web_quotes.sql`); rewritten after every training, heal, collect, start and
+  build order. Small built-in JSON encoder (`JsonEncode`).
+- Admin actions from the web panel (table `acore_scripts.warband_admin_actions`, SQL
+  `warband/sql/updates/2026_12_03_07_admin_actions.sql`): Plunder +/- (never below 0), finish everything, cancel a
+  mission (crew home, offer back, doesn't count for the day), reset the daily limit, New day (fresh board, daily
+  limit and rerolls; one character or everyone; missions under way kept), heal everyone free, give a cutthroat.
+  The sender's GM level (3+) is checked again in Lua; every action is logged in the table and Server.log.
+- `.wt finish` and `.wt resetday` use the same functions as the admin buttons (`Warband.AdminFinish`,
+  `Warband.AdminResetDay`).
+
+### PvP XP (`pvp/pvp_xp.lua`, `pvp/pvp_ui.lua`)
+- Kills per level instead of a flat 4% (user): 30 kills, +5 per level from level 80 (80→81 30 … 89→90 75, 525 for
+  80→90). Bonuses still stack (streak × ended streak × Blood Zone, at most ×6). PvP window: "Base: 1/N of level L".
+
+### Tests (knowledge base `tools/tests/`)
+- `warband/test_admin.lua` (26) and `pvp/test_pvp_xp.lua` (16, mocks). Every War Table suite now uses private
+  queue tables (`warband_requests_test`, `warband_admin_actions_test`): a test run had processed the live queues.
+
 ## v1.8.0 (2026-12-03)
 
 > **Testing settings in this release:** `warband/warband.lua` ships with `HIDEOUT_TEST_DIVISOR = 600` (building and

@@ -291,7 +291,7 @@ local function BuildBreakdown(player, preview)
         table.insert(lines, { label = "Base honor (level cap)", value = FormatNumber(preview.base) .. unit,
             kind = "base" })
     else
-        table.insert(lines, { label = string.format("Base: %d%% of level %d", preview.basePercent, player:GetLevel()),
+        table.insert(lines, { label = string.format("Base: 1/%d of level %d", preview.killsPerLevel, player:GetLevel()),
             value = FormatNumber(preview.base) .. unit, kind = "base" })
     end
 
