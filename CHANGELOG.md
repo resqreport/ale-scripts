@@ -1,5 +1,54 @@
 # Changelog
 
+## v1.8.0 (2026-12-03)
+
+> **Testing settings in this release:** `warband/warband.lua` ships with `HIDEOUT_TEST_DIVISOR = 600` (building and
+> the Tavern's days at 1/600), `TEST_TIME_DIVISOR = 60`, `TICK_SECONDS = 10` and `UI_GM_ONLY = true` /
+> `COMMANDS_GM_ONLY = true` (only GMs use the War Table). `pvp/pvp_tracker.lua` still has farm protection off
+> (`SKIP_SAME_IP = false`, `REPEAT_KILL_SECONDS = 0`). Restore all of them before real players join.
+
+### The War Table opens from the world (`warband/warband_cabinet.lua`), new
+- A clickable gameobject, **"The War Table"** (`gameobject_template` 900110, Thrall's map table model, display 6605,
+  size 0.7; in every client, no patch). Clicking it opens the window (`Warband.ShowWindow` -> AIO `Show`).
+  SQL: `warband/sql/warband_cabinet_world.sql` (acore_world, needs a restart); spawn with `.gobject add 900110`.
+- **The War Table is no longer in the Book of Grudges**: its section and Chaos bar button are gone. The Call to Arms
+  card stays as news ("missions are back", "idle cutthroats") without a button. `/wartable` and the MISSION
+  COMPLETE toast still open the window.
+- Tried and dropped: a custom arcade cabinet model. It crashed the stock 3.3.5a client (about 290k triangle
+  indices; the client reads at most 65,535 per model section).
+
+### The Hideout (`warband/`), new
+- One base per **account**, 10 buildings (Den, Barracks, War Room, Infirmary, Training Yard, Tavern, Vault, Mess Hall;
+  Walls and Watchtower later). Upgrades take days, cost Plunder and need a builder (two from Den level 3); no
+  building above the Den. Each level changes the rules for every character of the account: roster size, missions
+  out and offers on the board, healing time/price, training places/time, cutthroat XP, a free contract from the
+  Tavern. Stopping a build refunds half.
+- **Plunder, the daily mission limit and the Hideout are per account** now (Plunder moved into account wallets).
+- `.wt hideout`, `.wt build <id>`, `.wt cancelbuild <id>`; Flask actions `build` / `cancel_build`; the
+  construction-finished toast opens the Hideout tab.
+- SQL: `sql/updates/2026_12_03_01` to `_05` (schema, generated content, rules, card art); generator in the knowledge
+  base (`tools/warband_hideout.py`).
+
+### War Table window (`addons/warband_ui.lua`)
+- **Hideout tab**: the buildings as a **talent tree** (Blizzard's talent buttons, branches and arrows; lit = built)
+  on the Westfall world map; each node shows its level, a cooldown sweep while building and a glow when it can be
+  built. The side panel shows the building's own zone map, its level track, what the next level changes (now >>
+  next), cost, time, the Den level it needs and Build / Stop.
+- Builders in the header; the tab shows "Hideout (n)" while builds run.
+- Room for what the Hideout unlocks: up to 7 offers, 5 missions out, 25 cutthroats, 5 training places.
+- The Plunder coin in the header is round (the square icon stuck out of the plaque).
+- Toasts open the matching tab (missions, training, hideout).
+### Training, skills and the Infirmary (`warband/`, 2026-12-01 to 12-02)
+- War Table: **skills + mission requirements** (Training v2; idea: the user and their son). Cutthroats have skill
+  slots by rarity (1/2/3) with ranks 1-3: 10 counters that beat mission threats, 4 passives (Field Medic, Greedy,
+  Quick Learner, Fast Feet). Missions show threats and may need a skill, specialty, rarity or a named cutthroat
+  (8 new named rare missions); at most 2 locked offers on a board. Training Yard: Learn, Rank up, Swap. Window: skill
+  slots, locks, threat icons, the new Training card. `.wt skills|learn|rank|swap`, Flask `learn|rank|swap`.
+- War Table: **Training Yard** (promotion Common -> Rare -> Epic; up to 3 at once; time and price grow with level;
+  injuries happen): Training tab, Promote button, `.wt train`, Flask action `train`.
+- War Table: **Infirmary tab** (patients with cause, recovery bar and Heal; Heal everyone; recent casualties),
+  `.wt healall`, Flask action `healall`, GM `.wt offer <id> [slot]`, `.wt resetday`.
+
 ## v1.7.0 (2026-12-01)
 
 > **Testing settings in this release:** `warband/warband.lua` ships with `TEST_TIME_DIVISOR = 60` (missions last

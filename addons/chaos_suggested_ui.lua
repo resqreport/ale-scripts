@@ -461,19 +461,20 @@ end
 
 -- The War Table (addons/warband_ui.lua, data "warband" = the server's
 -- summary): missions back = a strong card; out = a quiet one; nothing
--- out = a nudge. Not open yet = no card.
+-- out = a nudge. Not open yet = no card. No button: the window opens
+-- only at a War Table in the world (user, 2026-12-03).
 local function WarbandCard(wb)
     if not wb or not wb.enabled or not ChaosWarband then
         return nil
     end
-    local open = { { "War Table", function() ChaosWarband.Open(1) end } }
+    local open = {}
     local ready, out = tonumber(wb.ready) or 0, tonumber(wb.out) or 0
     if ready > 0 then
         return {
             kicker = "THE WAR TABLE", painting = "RogueCombat", icon = "Interface\\Icons\\INV_Misc_Map_01",
             chip = ready .. " back", chipColor = { 0.2, 1, 0.2 },
             title = ready == 1 and "Your cutthroats are back" or (ready .. " missions are back"),
-            desc = "Collect their haul before they drink it.",
+            desc = "Collect their haul at a War Table before they drink it.",
             priority = 75, buttons = open,
         }
     end
@@ -489,7 +490,7 @@ local function WarbandCard(wb)
     return {
         kicker = "THE WAR TABLE", painting = "RogueCombat", icon = "Interface\\Icons\\INV_Misc_Map_01",
         title = "Your cutthroats are idle",
-        desc = "Idle cutthroats steal from you. Send them to steal from someone else.",
+        desc = "Idle cutthroats steal from you. Find a War Table and send them to steal from someone else.",
         priority = 8, buttons = open,
     }
 end

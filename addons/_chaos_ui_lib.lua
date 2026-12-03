@@ -580,10 +580,11 @@ local function NewToast()
     f:SetScript("OnLeave", function(self) SetHover(self, false) end)
     f:SetScript("OnClick", function(self)
         -- A system with its own window (ChaosUI.OpenWindow[key], e.g. the
-        -- War Table) opens that; everything else opens its Book page.
+        -- War Table) opens that (its page = the window's tab); everything
+        -- else opens its Book page.
         local open = self.section and ChaosUI.OpenWindow and ChaosUI.OpenWindow[self.section]
         if open then
-            open()
+            open(self.page)
         elseif self.section and ChaosUI.ShowSection then
             ChaosUI.ShowSection(self.section, self.page or 1)
         end
